@@ -28,7 +28,7 @@ Isolate implementation in lighting/: reuse the supplied pure reference, persist 
 # P4-CAN Universal v3.34.9 — 2026-11-07
 
 - Restore the shared final ULC snooze composer used by driver-door and S3XY Auto Blinker cancellation. It now reads the current epoch under the caller-owned TX barrier instead of trying to reacquire that nonrecursive mutex and validating the resulting failure sentinel epoch0. The defective nested snapshot was introduced with ULC final composition in v3.33.9.
-- Preserve one-shot bit36 composition in R79 immediate/periodic and existing DMS/vision owners, the idle-only standalone clone, protected pending ULC, R79 priority and MUX fencing. Keep NOA/0x24A input gates, request expiry, both required bus freshness bits, non-Summon admission, payload policies, GPIOs, NVS, routing and dashboard unchanged.
+- Preserve one-shot bit36 composition in R79 immediate/periodic and existing DMS/vision owners, the idle-only standalone clone, protected pending ULC, R79 priority and MUX fencing. Keep NOA/0x24A input gates, request expiry, both required bus freshness bits, idle admission, payload policies, GPIOs, NVS, routing and dashboard unchanged.
 - Strengthen native composition tests with the production epoch snapshot, the actual pure epoch/freshness predicate and a faithful nonrecursive mutex. Cover both application button entries, edge/resume behavior, 16 input/owner/congestion combinations, non-default epochs, each required freshness mask, stale/invalid NOA context, disabled/short door inputs and rejection/request retention. Update the dependent recovery harness to reuse the shared mutex hook.
 - Host/native tests and local target compilation do not establish BLE delivery, door hardware input, ECU acceptance, controller behavior or road performance.
 
@@ -38,30 +38,30 @@ Isolate implementation in lighting/: reuse the supplied pure reference, persist 
 - Permit a final nonblocking admission attempt exactly at the selected wait budget in both guards. Do not extend the budget after an overslept tick; retain per-attempt permission, generation, cancellation and quiet hard-deadline checks, including rollover.
 - Keep an independent IMMEDIATE recovery reservation when periodic quiet work is accepted. Periodic acceptance is not wire completion and cannot erase the longer-lived recovery if the pending periodic descriptor later loses its MUX window. Preserve retry due/index/budget and AP authority ownership.
 - Load authorized tagged IMMEDIATE work before unrelated HAL RX parse/capture/queue work on direct idle and pending dispatch paths; retain bounded RX progress afterward. Keep pre-admission RX fencing for incoming or existing pending PERIODIC work, including protected ULC, and retain final periodic MUX/residual-RX checks and combined IRQ RX-first order.
-- Preserve R79 native priority, PARTY gear/AP validity, VEHICLE CPU priority, active hardware nonpreemption, FIFO/counts, protected ULC, BUS_OFF/hold guards, payload transforms, GPIOs, bit timing, NVS and dashboard assets. Host ordering evidence is not proof of physical delivery or reduced Summon Range flicker.
+- Preserve R79 native priority, PARTY gear/AP validity, VEHICLE CPU priority, active hardware nonpreemption, FIFO/counts, protected ULC, BUS_OFF/hold guards, payload transforms, GPIOs, bit timing, NVS and dashboard assets. Host ordering evidence is not proof of physical delivery .
 
 # P4-CAN Universal v3.34.7 — 2026-11-04
 
 - Defer an application IMMEDIATE recovery while a newer standard DATA MUX1 is successfully queued for processing. Preserve its due time, index and retry budget. Recheck input freshness at each bounded admission attempt and before yielding; if a new MUX1 arrives during contention, stop waiting and retain the reservation. Unrelated RX backlog does not defer recovery, and periodic MUX/deadline rules remain unchanged.
 - Remove the native intentional latest-input handoff idle window and its reset-on-replacement state. An authorized R79 request loads immediately into free hardware instead of waiting for unprocessed input or a later expiry checkpoint. Busy hardware still retains the newest authorized unprotected pending request; protected ULC, active TX and ordinary FIFO are preserved.
-- Preserve P/Summon and strict AP authority/generation/expiry validation through admission and native dispatch. No GPIO, bit timing, NVS, dashboard, transform or task-priority changes.
+- Preserve P-gear and strict AP authority/generation/expiry validation through admission and native dispatch. No GPIO, bit timing, NVS, dashboard, transform or task-priority changes.
 - Extend the actual scheduler plus guarded-transport regression across P/AP, queue positions0/8/63, barrier/native backpressure, arrivals during admission wait, retained reservation accounting and unrelated backlog. Native tests cover 300us queued bursts, immediate idle/completion loading, pending replacement, protected one-shots and cancellation.
-- Availability tradeoff: an older already-authorized transformed R79 response can occupy a hardware frame before a newer unprocessed input. Only pending, untransmitted work is replaceable. No wire-atomic, hard latency, physical delivery or Summon Range improvement guarantee is claimed.
+- Availability tradeoff: an older already-authorized transformed R79 response can occupy a hardware frame before a newer unprocessed input. Only pending, untransmitted work is replaceable. No wire-atomic, hard latency, physical delivery or bus-timing guarantee is claimed.
 
 # P4-CAN Universal v3.34.6 — 2026-11-04
 
 - Fix a v3.34.5 regression where due application retry work could spend its two-ms bounded admission wait before an already-queued latest MUX1 was dequeued. Probe RX without blocking first; process an available frame immediately. Only an empty timeout permits due service followed by the existing one-tick queue wait.
 - Refresh the captured RX authority epoch after pre-wait service and before a blocking receive. Retain first-receive error handling, cumulative runnable fairness, eight-frame/one-ms checkpoints, native MUX fencing and retry budgets.
 - Keep AP retry/authority protection, YL PARTY-first/BODY budgeting, R79 native and VEHICLE CPU priority, payload transforms, GPIOs, bit timing, NVS and dashboard unchanged.
-- Add a production scheduler plus guarded-transport regression for queued latest input with an older due P retry, under barrier contention and native admission backpressure. Host-controlled comparison isolates the task order: v3.34.4 first newest admission at1005 versus v3.34.5 at1007; corrected queued-input cases have zero added pre-dequeue wait. This is software scheduling evidence, not a measured vehicle latency or Summon Range fix.
+- Add a production scheduler plus guarded-transport regression for queued latest input with an older due P retry, under barrier contention and native admission backpressure. Host-controlled comparison isolates the task order: v3.34.4 first newest admission at1005 versus v3.34.5 at1007; corrected queued-input cases have zero added pre-dequeue wait. This is software scheduling evidence, not a measured vehicle latency or bus-timing fix.
 
 # P4-CAN Universal v3.34.5 — 2026-11-04
 
-- Extend bounded R79 admission-failure recovery to fresh real DRIVE with fresh active AP and an allowed AP gate. Keep Summon traffic priority separate; manual/unknown/stale AP does not gain recovery. Preserve the existing relative 5/15/30ms cadence, three-attempt budget, final permission checks, native R79 priority and periodic MUX/hard-deadline rules.
-- Bind AP-dependent reservations to a strict authority generation from creation through service, bounded admission waits and native pending dispatch. Publish a live minimum gear/DAS expiry in internal RAM; invalidate old work across AP/gear loss and unobserved freshness gaps, including when optional AP control is bypassed. A later valid observation does not revive an old reservation or native descriptor. Existing P/Summon recovery remains independent of this AP-only authority.
+- Extend bounded R79 admission-failure recovery to fresh real DRIVE with fresh active AP and an allowed AP gate. Keep parked traffic priority separate; manual/unknown/stale AP does not gain recovery. Preserve the existing relative 5/15/30ms cadence, three-attempt budget, final permission checks, native R79 priority and periodic MUX/hard-deadline rules.
+- Bind AP-dependent reservations to a strict authority generation from creation through service, bounded admission waits and native pending dispatch. Publish a live minimum gear/DAS expiry in internal RAM; invalidate old work across AP/gear loss and unobserved freshness gaps, including when optional AP control is bypassed. A later valid observation does not revive an old reservation or native descriptor. Existing P-gear recovery remains independent of this AP-only authority.
 - Service due R79 retry/quiet work before the first bounded receive wait through the existing native-MUX and fresh-state checkpoint. Retain the one-tick queue wait on unresolved work, cumulative runnable fairness, 64-frame/four-ms VEHICLE batches and VEHICLE priority6 above PARTY/BODY5.
 - On Model Y L, process required PARTY traffic before additional BODY diagnostic/drain work. Limit BODY drain to eight frames or one cooperative millisecond per loop while preserving progress. Non-YL retains its previous 32-frame extra-bus budget and ordering; callbacks are not preempted.
-- Preserve ordinary FIFO, protected ULC one-shots, active hardware TX, BODY recovery isolation, GPIOs, bit timing, NVS, payload transforms and dashboard assets. Physical latency, CAN errors and Summon Range effects still require field validation.
+- Preserve ordinary FIFO, protected ULC one-shots, active hardware TX, BODY recovery isolation, GPIOs, bit timing, NVS, payload transforms and dashboard assets. Physical latency and CAN errors still require field validation.
 
 # P4-CAN Universal v3.34.4 — 2026-11-04
 
@@ -71,7 +71,7 @@ Isolate implementation in lighting/: reuse the supplied pure reference, persist 
 - Preserve ULC-protected pending messages, active hardware TX, ordinary FIFO and native guard/deadline/cancellation checks. Dropped newer input and receive resets do not permanently suppress the older response; MUX0/2 alone do not cancel immediate recovery. Latest periodic-MUX readiness and BODY isolation remain intact.
 - Service already-admitted native work independently of the application state-refresh lock at bounded checkpoints. New application retry/periodic admission still requires a successful refresh and existing PARTY/AP validity.
 - Export optional tx.rxOrigin with decimal-string sequence, observedUs and dequeuedUs for tagged R79 requests. Maximum synthetic full-ring JSON is 412,493 bytes; raise the bounded export cap from 384 to 416 KiB. Fixed native diagnostic runtime plus snapshot is 79,549 bytes under the existing 96 KiB cap.
-- Preserve GPIOs, bit timing, NVS, payload bit policies and dashboard design. Parallel vehicle original frames remain present; actual latency, bus errors and Summon Range effects require field validation.
+- Preserve GPIOs, bit timing, NVS, payload bit policies and dashboard design. Parallel vehicle original frames remain present; actual latency, bus errors and field behavior require field validation.
 
 # P4-CAN Universal v3.34.3 — 2026-11-04
 
@@ -80,7 +80,7 @@ Isolate implementation in lighting/: reuse the supplied pure reference, persist 
 - Recheck native MUX readiness at periodic admission and capture the boundary in the priority slot. Recheck the captured boundary before actual hardware load, including HAL RX that arrived after the interrupt event snapshot. Record RX_BOUNDARY cancellation for obsolete queued periodic requests. Ordinary software RX backlog does not invalidate a boundary.
 - If RX arrives during the bounded HAL snapshot drain, defer unclassified work without cancelling the accepted periodic slot. RX-only interrupts and task-side service resume priority dispatch (or the preserved ordinary FIFO after genuine cancellation). Admission returns timeout for unclassified residual RX; direct-load diagnostic cancellation uses RX_PENDING. No double retirement on combined RX/TX events.
 - Invalidate boundary readiness on unknown hardware loss and RX queue lifecycle resets. A dropped boundary cannot be acknowledged by an older queued frame; a new latest delivered MUX2 permits resynchronization. RX queue elements add one 32-bit token, with fixed per-controller state and no new ISR allocation.
-- Preserve immediate recovery, periodic hard deadlines, AP/PARTY validity, YL VEHICLE CPU priority 6 versus PARTY/BODY 5, native R79 priority, protected ULC one-shots, ordinary FIFO, BODY isolation, bit timing, GPIOs, NVS and dashboard. Already active hardware TX remains nonpreemptable. Hardware reception and TX-register writes are not wire-atomic; field delivery and Summon Range effects require vehicle testing.
+- Preserve immediate recovery, periodic hard deadlines, AP/PARTY validity, YL VEHICLE CPU priority 6 versus PARTY/BODY 5, native R79 priority, protected ULC one-shots, ordinary FIFO, BODY isolation, bit timing, GPIOs, NVS and dashboard. Already active hardware TX remains nonpreemptable. Hardware reception and TX-register writes are not wire-atomic; field delivery and field behavior require vehicle testing.
 
 # P4-CAN Universal v3.34.2 — 2026-11-04
 
@@ -88,7 +88,7 @@ Isolate implementation in lighting/: reuse the supplied pure reference, persist 
 - Service immediate R79 recovery after eight RX frames or one elapsed millisecond, with a cooperative 64-frame/four-millisecond drain cap. Use nonblocking authorization refresh and preserve pending due/index on contention. Service R79 before lower-priority periodic features. Allow periodic R79 only after actual empty RX or fresh empty-queue status, so unread MUX boundaries cannot be bypassed.
 - Replace an untransmitted native IMMEDIATE/PERIODIC R79 slot with a newer valid IMMEDIATE, recording REPLACED and a new request identity. Preserve active hardware TX, ordinary FIFO and message counts. A pending request carrying an accepted ULC one-shot is protected from replacement; subsequent requests retain ordinary bounded retry behavior.
 - Separate live AP permission expiry from the fixed periodic hard deadline. Valid allowed observations atomically renew the internal-RAM permission deadline; stale/invalid permission revokes generation even in inactive NON_AP. Keep native hold/generation/expiry rechecks and never revive an already-cancelled request across invalid state.
-- Preserve PARTY gear/AP rules, BODY isolation, Mode 1, R79 highest native priority, bit timing, GPIO, payload transforms and dashboard. Continuous RX saturation can defer periodic work; per-call latency and hardware-active transmission are not preempted. No physical bus-error, delivery or Summon Range improvement is claimed without vehicle evidence.
+- Preserve PARTY gear/AP rules, BODY isolation, Mode 1, R79 highest native priority, bit timing, GPIO, payload transforms and dashboard. Continuous RX saturation can defer periodic work; per-call latency and hardware-active transmission are not preempted. No physical bus-error or field delivery is claimed without vehicle evidence.
 
 # P4-CAN Universal v3.34.1 — 2026-11-03
 
@@ -96,30 +96,30 @@ Isolate implementation in lighting/: reuse the supplied pure reference, persist 
 - Keep BODY BUS OFF/recovery/start failures local. Preserve BODY error/recovery diagnostics and retry installed-controller recovery through the existing status service; do not invalidate VEHICLE/PARTY observations or request a whole-subsystem restart solely for BODY failure.
 - Base YL supervisor acquisition/sleep/stale decisions on the required VEHICLE/PARTY pair. Permit startup and controlled recovery with that pair healthy if additional BODY initialization fails. Non-YL behavior remains unchanged.
 - Preserve PARTY gear/AP validity policies, final permission/generation/deadline checks, native R79 highest priority, ordinary FIFO, Mode 1 settings, GPIOs, bit timing, payloads and dashboard. Global maintenance, explicit reinitialize and genuine required-bus/task faults retain their existing behavior.
-- No live BODY handle teardown is introduced. Missing/unrecoverable BODY may remain degraded until controlled reinitialization. This contains software fault propagation; physical bus errors, wire delivery, ECU reception and Summon Range effects remain unverified.
+- No live BODY handle teardown is introduced. Missing/unrecoverable BODY may remain degraded until controlled reinitialization. This contains software fault propagation; physical bus errors, wire delivery, ECU reception and field behavior remain unverified.
 
 # P4-CAN Universal v3.34.0 — 2026-11-03
 
 - Remove R79 Mode 2 runtime, mode selector, delayed state and configurable API. Stock reception and service now always use Mode 1. Preserve Mode 1 bit18/wait/reinjection settings. Legacy stored mode/Mode2 bytes are ignored; the existing schema-1 blob layout is preserved and retired bytes are normalized on save. Retired API parameters are rejected before any write, including mixed requests.
 - Classify transient R79 TX barrier contention as timeout backpressure; retain invalid-state rejection for a missing lock and all actual policy/generation/hold failures. The selected admission budget yields without holding the TX barrier.
-- Reserve and account bounded recovery under the short R79 state lock, without reacquiring the contested transport barrier. Fresh PARK_STANDBY/READY/ACTIVE retain recovery; stale/unknown gear without Summon evidence does not. Keep relative 5/15/30 ms delays and at most three recovery attempts. Contention now advances failure/index/exhaustion bookkeeping.
+- Reserve and account bounded recovery under the short R79 state lock, without reacquiring the contested transport barrier. Fresh PARK_STANDBY/READY/ACTIVE retain recovery; stale/unknown gear without valid evidence does not. Keep relative 5/15/30 ms delays and at most three recovery attempts. Contention now advances failure/index/exhaustion bookkeeping.
 - Preserve an existing immediate recovery due time and attempt index when fresh stock admission fails again. Periodic work cannot replace immediate recovery; promotion from periodic to immediate retains the earlier due time and remaining budget. Final admission and dispatch still enforce permission, cancellation generation and periodic deadlines.
 - Move Continuous AP NVS begin/write/end outside the shared TX barrier. Publish configuration/generation and cancel pending gestures only after successful persistence, under the short barrier.
-- Preserve the native R79 priority slot, ordinary FIFO contents, nonpreemptable active hardware TX, YL CAN1 VEHICLE route, GPIOs, bit timing and payload policies. No actual CAN/vehicle test is implied; bus-error elimination and Summon Range effects remain unverified.
+- Preserve the native R79 priority slot, ordinary FIFO contents, nonpreemptable active hardware TX, YL CAN1 VEHICLE route, GPIOs, bit timing and payload policies. No actual CAN/vehicle test is implied; bus-error elimination and field behavior remain unverified.
 
 # P4-CAN Universal v3.33.12 — 2026-11-03
 
-- Extend existing Mode1 bounded R79 retry eligibility to fresh real PARK_STANDBY, alongside Summon READY/ACTIVE. Immediate echo admission failure and eligible MUX2 periodic failure can now schedule recovery while parked.
-- Preserve relative retry intervals of 5, 15 and 30 ms, at most three recovery attempts, latest-stock recomposition, final R79 permission checks, generation/cycle cancellation and periodic hard deadlines. NORMAL, stale/unknown gear without Summon evidence and unsupported priority values remain ineligible. The legacy helper name does not authorize FIFO clearing.
-- Preserve Mode2 zero-wait behavior, bit transforms, native priority/FIFO, profile/GPIO/bus timing and dashboard. This improves software recovery coverage; actual CAN delivery, ECU acceptance and Summon Range flicker effects remain unverified.
+- Extend existing Mode1 bounded R79 retry eligibility to fresh real PARK_STANDBY, alongside P-gear READY/ACTIVE. Immediate echo admission failure and eligible MUX2 periodic failure can now schedule recovery while parked.
+- Preserve relative retry intervals of 5, 15 and 30 ms, at most three recovery attempts, latest-stock recomposition, final R79 permission checks, generation/cycle cancellation and periodic hard deadlines. NORMAL, stale/unknown gear without valid evidence and unsupported priority values remain ineligible. The legacy helper name does not authorize FIFO clearing.
+- Preserve Mode2 zero-wait behavior, bit transforms, native priority/FIFO, profile/GPIO/bus timing and dashboard. This improves software recovery coverage; actual CAN delivery, ECU acceptance and field behavior remain unverified.
 
 # P4-CAN Universal v3.33.11 — 2026-11-03
 
 - Move synchronous NVS work for country/map, LAB, Visual Speed Control, DMS/ISA and R79 AP settings outside the shared CAN TX barrier. Existing serialized web ownership (startup migrations before CAN tasks) remains; only final publication and cancellation generations use the brief barrier. Failed saves leave live settings unchanged. Do not widen R79 permissions or retry policies.
 - Bound SNAPSHOT capture critical sections to 16 rows at a time. Freeze a fixed RX census and TX state; preserve each first overwritten latest RX value in fixed PSRAM so a multi-chunk snapshot remains coherent. Add reset/owner, config/mode, export and LAB off/on cancellation checks; do not publish partial history or archive data. Add 110,592 bytes of fixed PSRAM shadow storage and include it in reported capture memory. Whole snapshot work remains synchronous and proportional to captured IDs/slots.
 - Keep preheating auto-off persistence pending after write/open failure and retry no more often than once per second. Explicit ON supersedes pending OFF; maintenance immediately attempts to flush outstanding OFF even during backoff and reports failure. CAN task performs no flash I/O for this work.
-- Preserve YL CAN1 VEHICLE/R79 route, GPIOs, bus timing, native TX priority/FIFO, all R79 bit and permission policies, and dashboard assets. P-state audit found no additional authorized R79 producer emitting stock bits19/47; ordinary PARK_STANDBY still does not reserve a Summon-only retry after a failed echo. Native vehicle stock traffic remains present on the parallel CAN attachment.
-- Physical flash latency, field bus-error rates and Summon Range effects remain unverified.
+- Preserve YL CAN1 VEHICLE/R79 route, GPIOs, bus timing, native TX priority/FIFO, all R79 bit and permission policies, and dashboard assets. P-state audit found no additional authorized R79 producer emitting stock bits19/47; ordinary PARK_STANDBY still does not reserve an extra retry after a failed echo. Native vehicle stock traffic remains present on the parallel CAN attachment.
+- Physical flash latency, field bus-error rates and field behavior remain unverified.
 
 # P4-CAN Universal v3.33.10 — 2026-11-03
 
@@ -131,7 +131,7 @@ Isolate implementation in lighting/: reuse the supplied pure reference, persist 
 
 # P4-CAN Universal v3.33.9 — 2026-11-03
 
-- Compose one-shot ULC cancellation into the authorized R79 MUX1 final message, including Mode 1/2 and periodic admission, and into an existing DMS/vision clone. Prevent a second stock-based ULC clone for an already claimed frame. Preserve ULC NOA, both-bus freshness and non-Summon checks; retain the request on failed admission.
+- Compose one-shot ULC cancellation into the authorized R79 MUX1 final message, including Mode 1/2 and periodic admission, and into an existing DMS/vision clone. Prevent a second stock-based ULC clone for an already claimed frame. Preserve ULC NOA, both-bus freshness and idle policy checks; retain the request on failed admission.
 - Replace RAW Research Capture's up-to-512 KiB interrupt-disabled PRE copy with archive reservation and bounded web-task service: at most 32 frames/512 bytes per lock, 16 chunks/8 KiB per call. Producers preserve one pending row before overwrite. Add 16 bytes of metadata with no extra PSRAM allocation; use bounded binary search for chronological history windows. Block export/retrigger/mode changes until reserved PRE rows are valid.
 - Add a 15-second idle-progress timeout to diagnostic/research downloads. Abort stalled requests and readers, release polling, and show an English retry message. Positive chunks renew the deadline even without a percent change; progressing downloads have no fixed total-duration limit.
 - Preserve CAN timing, GPIOs, routing, BODY listen-only, native priority and ordinary FIFO policy. Preheat changes are excluded. No field bus-error or flicker improvement is claimed.
@@ -155,7 +155,7 @@ Isolate implementation in lighting/: reuse the supplied pure reference, persist 
 # P4-CAN Universal v3.33.6 — 2026-11-02
 
 - Capture actual controller-loaded TX ID, payload, flags, explicit R79 source, request token and software load time alongside each native ECC error. Retain identity but clear active on completion/lifecycle termination.
-- Add bounded R79 queue/load/completion/cancellation history with reasons, and decoded gear/AP/Summon evidence with observation timestamps. Extend CAN Error JSON additively; record overwrites and interpretation limits.
+- Add bounded R79 queue/load/completion/cancellation history with reasons, and decoded gear/AP evidence with observation timestamps. Extend CAN Error JSON additively; record overwrites and interpretation limits.
 - Invalidate previous-cycle periodic R79 on valid stock MUX0/1/2 before immediate admission, including after the periodic policy consumed its pending flag. Apply the same native cancellation guard to Mode 2 delayed work.
 - Preserve ordinary TX FIFO, explicit R79 priority, payload transforms, authorization, physical bus/GPIO mappings, bit timing, YL CAN2 LISTEN_ONLY and dashboard appearance.
 - This diagnostic patch does not establish the physical cause or guarantee removal of field bus errors. No hardware access is performed.
@@ -295,7 +295,7 @@ Build-only correction: accept only Arduino's exact leading #line 1 directive for
 - Add opt-in ten-minute R79 timing capture in PSRAM, with physical-bus raw MUX0/1/2 task RX observations, driver submission calls and exact acceptance/error returns.
 - Distinguish guard rejection before a driver call from failed enqueue. Preserve CAN waits, routing, payload transformations, gates, retries, bit timing, pins, NVS and v3.29.3 BLE fixes.
 - Reuse the existing R79 panel controls for Start, Stop, CSV and status JSON. Freeze recordings for export, fence Stop/restart races and expose overflow/allocation failure without blocking CAN work.
-- All timestamps are CPU software observations. No wire completion, ECU acceptance, vehicle compatibility or Summon flicker resolution is claimed.
+- All timestamps are CPU software observations. No wire completion, ECU acceptance, vehicle compatibility or field timing resolution is claimed.
 
 # P4-CAN Universal v3.29.3 — 2026-10-27
 

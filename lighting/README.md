@@ -28,7 +28,7 @@ after 1500 ms; stalk templates after 200 ms. Both require valid checksums.
 
 All sends use the final TX barrier and physical BODY bus, respect administrative
 hold / passive USB mode / controller availability / recovery epochs / applicable
-non-Summon admission, and never mutate a received buffer. Only a successful
+idle admission, and never mutate a received buffer. Only a successful
 enqueue advances TX counters and pending PUSH counts. Settings use the existing
 features namespace, key lighting, and are cleared by existing reset operations.
 The extra task runs every 5 ms; all three physical RX routes feed the observer.
