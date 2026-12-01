@@ -23,3 +23,6 @@ _pt.py
 Thumbs.db
 __pycache__/
 *.pyc
+
+# arduino-cli 编译日志
+build_log_*.log

@@ -7,19 +7,20 @@ A customized fork of **P4-CAN Universal v3.35.3** by [@06066060606060](https://g
 The dashboard is a single-page web app embedded in the firmware (gzip-compressed into flash). Open it from a phone connected to the board's access point.
 
 - Upstream: [06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock) (GPL-3.0)
-- Releases: `P4-CAN-Universal-v3.35.3.ino.bin` for OTA, `P4-CAN-Universal-v3.35.3.ino.merged.bin` (32 MB, full flash image, flash at `0x0`) for USB/esptool
+- Releases (latest tag `v3.35.3-amen.4`): `P4-CAN-Universal-v3.35.3.ino.bin` for OTA, `P4-CAN-Universal-v3.35.3.ino.merged.bin` (32 MB, full flash image, flash at `0x0`) for USB/esptool
 
 ## Screenshots
 
 <p align="left">
-  <img src="docs/screenshots/home.png" width="330" alt="Dashboard home: vehicle card, gear, Autopilot state, BMS ring, bus state">
-  <img src="docs/screenshots/experimental.png" width="330" alt="Experimental page: master kill switch as the first row">
+  <img src="docs/screenshots/home.png" width="330" alt="Dashboard home: vehicle card, uptime since this wake, gear, Autopilot state, BMS ring, bus state">
+  <img src="docs/screenshots/service_mode_tlssc.png" width="330" alt="Maintenance mode: banned vehicle, TLSSC restore, TLSSC anti-restart, sparse lease switch with live counters">
 </p>
 
-Left: home / status page — vehicle card, gear, Autopilot and NOA state, real BMS ring (`0x292` / `0x33A`), three-bus health and injection counters.
-Right: the Experimental page, where the first row is this branch's global kill switch.
+Left: the home / status page. Vehicle card top-left carries the uptime of *this* wake (`已上电 · 1h 38m`, straight from the board's `uptimeS` — the board is fed off the car's 12 V, so a power cut zeroes it), gear, Autopilot and NOA state, the BMS ring decoded live from `0x292` / `0x33A`, three-bus health and injection counters.
 
-Both images are rendered from the very `dashboard_source.html` this firmware embeds, driven by a mock API — the numbers are illustrative, not a recording of a real drive.
+Right: Maintenance mode — 被封车辆 / TLSSC 恢复 / TLSSC 免重启, and the **稀疏租约模式** switch this build adds. The grey line under the switches is live: frames replayed, failures, yields, car-side `0x331` count, current lease (120 s / 40 frames), free renewals and the per-cycle frame budget.
+
+Both are real captures from the car-mounted board over its own Wi-Fi (480 pt wide, 2× DPR) — no mock data. The car was parked and awake, which is why gear shows `—`, Autopilot `未激活` and the counters are small.
 
 ---
 
@@ -122,7 +123,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=32M
 
 > Do not use `--output-dir` pointed at an old directory: it will not overwrite the previous artefacts and it is easy to flash the wrong build. Always check the timestamp of `build/*.ino.bin` afterwards.
 
-A full build takes 20–30 minutes. Current release: sketch 1,706,898 B, app image 1,707,600 B, merged 32 MB image 33,554,432 B.
+A full build takes 20–30 minutes. Current release (`v3.35.3-amen.4`): sketch 1,811,804 B (38 %), app image 1,812,512 B, merged 32 MB image 33,554,432 B.
 
 ## Flash
 
@@ -162,19 +163,20 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 面板是内嵌在固件里的单页 Web 应用（gzip 后写入 flash），纯中文界面，手机连上板子热点即可打开。
 
 - 上游主项目：[06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock)（GPL-3.0）
-- 发布包：`P4-CAN-Universal-v3.35.3.ino.bin` 用于 OTA；`P4-CAN-Universal-v3.35.3.ino.merged.bin`（32 MB 整片镜像，从 `0x0` 写入）用于 USB 刷写
+- 发布包（最新标签 `v3.35.3-amen.4`）：`P4-CAN-Universal-v3.35.3.ino.bin` 用于 OTA；`P4-CAN-Universal-v3.35.3.ino.merged.bin`（32 MB 整片镜像，从 `0x0` 写入）用于 USB 刷写
 
 ## 界面截图
 
 <p align="left">
-  <img src="docs/screenshots/home.png" width="330" alt="首页：车辆卡、挡位、自动驾驶状态、BMS 环图、三路总线状态">
-  <img src="docs/screenshots/experimental.png" width="330" alt="实验页：首行即全部功能总开关">
+  <img src="docs/screenshots/home.png" width="330" alt="首页：车辆卡、本次上电时长、挡位、自动驾驶状态、BMS 环图、三路总线状态">
+  <img src="docs/screenshots/service_mode_tlssc.png" width="330" alt="维护模式：被封车辆、TLSSC 恢复、TLSSC 免重启、稀疏租约模式开关与实时计数">
 </p>
 
-左：首页 / 状态页——车辆卡、挡位、自动驾驶与 NOA 状态、BMS 环图（`0x292` / `0x33A`）、三路总线健康度与注入计数。
-右：实验页，第一行就是本分支新加的「全部功能总开关」。
+左：首页 / 状态页。车辆卡左下是**本次上电**时长（`已上电 · 1h 38m`，直接取板子自己的 `uptimeS`——板子吃车的 12V，断电即归零），上面是挡位、自动驾驶与 NOA 状态，电池环图实时解析 `0x292` / `0x33A`，下面是三路总线健康度与注入计数。
 
-两张图都是用固件里内嵌的这份 `dashboard_source.html` 渲染的，接口喂的是 mock 数据——数字仅作示意，不是某次实车行车的记录。
+右：维护模式——被封车辆 / TLSSC 恢复 / TLSSC 免重启，以及本版新加的**稀疏租约模式**开关。开关下面那行灰字是活的：补发帧数、失败、让位、车端 `0x331` 帧数、当前租约（120s / 40 帧）、免费续租次数、周期帧预算。
+
+两张都是车上那块板子经自己热点抓的实拍（480 pt 宽、2 倍像素密度），不是 mock 数据。当时车停着但醒着，所以挡位显示 `—`、自动驾驶 `未激活`、计数也都还很小。
 
 ## 上游项目与致谢
 
