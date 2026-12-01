@@ -4997,7 +4997,7 @@ static esp_err_t tlsscTransmitGuarded(const twai_message_t *out,
 #include "fsd_settings.h"
 #include "service_settings.h"
 
-static void injectTLSSC(const twai_message_t &src) {
+static void injectTLSSC(const twai_message_t &src, uint32_t receivedMs) {
     const uint32_t now = (uint32_t)millis();
     const uint32_t txEpoch = canTxEpochSnapshot();
     bool en, ap, noa, blockNoa, injected, clearPending;
@@ -5064,7 +5064,10 @@ static void injectTLSSC(const twai_message_t &src) {
     // FSD may independently request a composed MUX0 echo.
 
 
-    const esp_err_t err = fsdSettingsTransmit(src, out, tlsscTx, txEpoch, now);
+    // 传真实的出队时间：队列积压时 fsdSettingsTransmit 的 100ms 时效闸
+    // 才有意义（以前传的是处理时刻，永远 0ms，等于没设闸）。
+    const esp_err_t err = fsdSettingsTransmit(src, out, tlsscTx, txEpoch,
+                                             receivedMs ? receivedMs : now);
     if (!tlsscTx) return;
     portENTER_CRITICAL(&stateMux);
     if (tlsscClearTx) {

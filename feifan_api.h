@@ -452,6 +452,38 @@ static void httpFeifanConfigPost() {
     return;
   }
 
+  // 【1c-2】稀疏租约模式：只切节奏和窗口，不动开关本体与缓存帧。
+  // 120s 窗口 / 40 帧 / 200ms→2s→5s 递减；真帧（0x331 断档 >=2s）免费续租，
+  // 单周期再压 30 分钟总闸和 600 帧预算。默认开，关掉回到 180s/1800 帧/10Hz。
+  if (id == "eapLease") {
+    const bool want = (value == "1" || value == "true" || value == "on");
+    const char *note = "applied";
+    if (!feifanEapNrSetLease(want, note)) {
+      feifanWritesFail++;
+      feifanNoteLast(id, "failed");
+      String e = "{\"ok\":false,\"pending\":true,\"error\":\"";
+      e += note;
+      e += "\"}";
+      server.send(502, "application/json", e);
+      return;
+    }
+    feifanCfgWrite(id, want ? "1" : "0");
+    feifanWritesOk++;
+    feifanNoteLast(id, "applied");
+    String jl;
+    jl.reserve(200);
+    jl = "{\"ok\":true,\"id\":\"eapLease\",\"value\":\"";
+    jl += want ? "1" : "0";
+    jl += "\",\"effect\":\"applied\",\"pending\":false,\"persistent\":true"
+          ",\"note\":\"stored-nvs\",\"via\":\"p4-native\",\"windowMs\":";
+    jl += want ? "120000" : "180000";
+    jl += ",\"maxFrames\":";
+    jl += want ? "40" : "1800";
+    jl += '}';
+    server.send(200, "application/json", jl);
+    return;
+  }
+
   // 【1b】SUPER_3CAN 移植项：读 stock 帧覆写，开关常驻 RAM。
   // 这些开关不写 NVS —— 车辆熄火重启后必须回到关闭状态，否则下次上电
   // 会在用户不知情的情况下继续发爆闪 / 换挡帧。

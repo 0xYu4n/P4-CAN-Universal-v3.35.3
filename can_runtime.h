@@ -808,7 +808,7 @@ static void canTaskTwai(void* arg) {
         // TLSSC 免重启 / TLSSC 恢复：0x331 DAS_autopilotConfig（Chassis / VH）。
         // 观察 + 缓存（NVS，供上电窗口补发）+ 车端帧的 SELF_DRIVING 读改重发。
         case 0x331:
-          feifanEapNrHandle331(f);
+          feifanEapNrHandle331(f, stockRxMs);
           break;
 
         // 1016 (SPR) is read on CAN B for both models.
@@ -826,7 +826,7 @@ static void canTaskTwai(void* arg) {
               r79LabObserve3fdMux1(f.data, f.data_length_code);
               const bool ulcCloneClaimed = !mux1StockClaimed && injectUlcSnooze3fdMux1(f);
               visionControlObserveStock(f, countryRxEpoch, mux1StockClaimed || ulcCloneClaimed, stockRxMs);
-            } else if (mux == 0) injectTLSSC(f);
+            } else if (mux == 0) injectTLSSC(f, stockRxMs);
 
           }
           break;
