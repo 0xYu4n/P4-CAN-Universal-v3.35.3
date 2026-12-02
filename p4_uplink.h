@@ -13,7 +13,8 @@
 //   · AP 的 DHCP 要把 DNS 改成上游的 DNS，否则客户端「有 IP 但解析不了域名」，
 //     看起来还是没网 —— 这一步最容易漏；
 //   · 连不上时不阻塞：WiFi.begin() 只是发起，真正的状态由 p4UpLoop() 每秒轮询，
-//     失败按 15s→60s→300s 退避重试（P 挡驻车时上限 30s），不重启任何总线。
+//     不重启任何总线。自动重连只在 P 挡、且挂 P 后的静默期过了才发起，间隔 5 分钟；
+//     行驶中一次都不扫 —— 扫描占射频 2–3 s，会把 AP 的客户端踢掉。
 //
 // 注意：不要调 WiFi.disconnect(true) / WiFi.mode(WIFI_OFF)。本机 Wi-Fi 是
 // esp-hosted（P4 + C6），关掉 Wi-Fi 会把 Hosted 传输一起拆掉，页面上就再也
@@ -27,12 +28,13 @@
 #define P4_UP_SSID "up_ssid"
 #define P4_UP_PASS "up_pass"
 #define P4_UP_ON "up_on"
-#define P4_UP_RETRY_MS 15000u
-// 连不上时的退避：前 3 次 15s → 再 3 次 60s → 之后 300s；连上即复位。
-// 车在 P 挡驻车（到家/停车）时上限压到 30s，保证进车库后很快回连。
-#define P4_UP_RETRY_MID_MS 60000u
-#define P4_UP_RETRY_MAX_MS 300000u
-#define P4_UP_RETRY_PARKED_MS 30000u
+// 自动重连的节奏（amen.5）：
+//   · 行驶中 —— 一次都不发起。扫描要占射频 2–3 s，开车时既没用，又会让 AP 掉包；
+//   · 刚挂 P —— 静默 P4_UP_PARK_SETTLE_MS，射频只给 AP，保证手机马上能连上；
+//   · 过了静默期 —— 每 P4_UP_PARK_RETRY_MS 试一次，不再有 15 s/60 s 的密集重试。
+// 手动点「连接/扫描」（POST /api/wifi/uplink）不受这些门控限制，用户说了算。
+#define P4_UP_PARK_SETTLE_MS 15000u
+#define P4_UP_PARK_RETRY_MS 300000u
 
 static String p4UpSsid;
 static String p4UpPass;
@@ -45,18 +47,17 @@ static uint8_t p4UpFailStreak = 0;    // 连续未连上的重试次数（用于
 static uint32_t p4UpLastTryMs = 0;
 static uint32_t p4UpAttempts = 0;
 static uint32_t p4UpConnectedMs = 0;
+static bool p4UpWasParked = false;    // 上一轮是否驻车
+static uint32_t p4UpParkedAtMs = 0;   // 挂 P 的时刻（0 = 当前非驻车）
+static bool p4UpDriverAutoRetryOff = false;
 static char p4UpLastErr[40] = "";
 
 static bool p4UplinkWanted() { return p4UpEnabled && p4UpHaveCfg; }
 // 由 web_api.h 定义（vehicle_logic.h 的 gateParked 在 p4_uplink.h 之后才可见）
 static bool p4UpVehicleParked();
-static uint32_t p4UpRetryIntervalMs() {
-  uint32_t ms = P4_UP_RETRY_MS;
-  if (p4UpFailStreak >= 6) ms = P4_UP_RETRY_MAX_MS;
-  else if (p4UpFailStreak >= 3) ms = P4_UP_RETRY_MID_MS;
-  if (p4UpVehicleParked() && ms > P4_UP_RETRY_PARKED_MS) ms = P4_UP_RETRY_PARKED_MS;
-  return ms;
-}
+// 自动重连的间隔：P 挡固定 5 分钟一次。行驶中的间隔没有意义 ——
+// p4UpLoop() 在那之前就已经 return 了，一次扫描都不会发起。
+static uint32_t p4UpRetryIntervalMs() { return P4_UP_PARK_RETRY_MS; }
 
 static void p4UpLoad() {
   Preferences p;
@@ -138,6 +139,27 @@ static void p4UpLoop() {
     return;
   }
 
+  // 关掉驱动的自动重连：arduino-esp32 默认在 STA 断开时自己反复 begin()，
+  // 每次又是一轮扫描 —— 那会绕过下面所有门控，行驶中照样把射频占满。
+  // 重连节奏全部由 p4UpLoop() 按 P 挡/静默期决定。
+  if (!p4UpDriverAutoRetryOff) {
+    p4UpDriverAutoRetryOff = true;
+    WiFi.setAutoReconnect(false);
+  }
+
+  // 驻车沿：刚挂 P（或上电就在 P）时记下时刻，开启静默期 —— 这段时间射频只给
+  // AP，保证手机马上能连上；非驻车时清零，回到「行驶中一次都不扫」。
+  const bool parkedNow = p4UpVehicleParked();
+  if (parkedNow) {
+    if (!p4UpWasParked || p4UpParkedAtMs == 0u) {
+      p4UpParkedAtMs = now ? now : 1u;
+      p4UpFailStreak = 0;
+    }
+  } else {
+    p4UpParkedAtMs = 0;
+  }
+  p4UpWasParked = parkedNow;
+
   if (p4UpPending) {
     p4UpPending = false;
     p4UpAttempts++;
@@ -171,6 +193,10 @@ static void p4UpLoop() {
 
   p4UpConnected = false;
   p4UpNapt = false;
+  // 行驶中：一次扫描都不发起，把射频完整留给 AP 的客户端。
+  if (!parkedNow) return;
+  // 刚挂 P 的静默期：手机这时候连 AP 不该被任何扫描打断。
+  if ((uint32_t)(now - p4UpParkedAtMs) < P4_UP_PARK_SETTLE_MS) return;
   if ((uint32_t)(now - p4UpLastTryMs) >= p4UpRetryIntervalMs()) {
     p4UpAttempts++;
     p4UpFailStreak++;
@@ -192,6 +218,20 @@ static String p4UpStatusJson() {
   j += ",\"failStreak\":"; j += (unsigned)p4UpFailStreak;
   j += ",\"retryMs\":"; j += (unsigned long)p4UpRetryIntervalMs();
   j += ",\"parked\":"; j += p4UpVehicleParked() ? "true" : "false";
+  // autoRetry=false 就是「现在不会有任何扫描」，原因看 driveBlocked / settleLeftMs。
+  j += ",\"autoRetry\":";
+  j += (p4UpVehicleParked() &&
+        p4UpParkedAtMs != 0u &&
+        (uint32_t)((uint32_t)millis() - p4UpParkedAtMs) >= P4_UP_PARK_SETTLE_MS)
+         ? "true" : "false";
+  j += ",\"driveBlocked\":";
+  j += p4UpVehicleParked() ? "false" : "true";
+  j += ",\"settleLeftMs\":";
+  j += (p4UpVehicleParked() && p4UpParkedAtMs != 0u &&
+        (uint32_t)((uint32_t)millis() - p4UpParkedAtMs) < P4_UP_PARK_SETTLE_MS)
+         ? String((unsigned long)(P4_UP_PARK_SETTLE_MS -
+                                  (uint32_t)((uint32_t)millis() - p4UpParkedAtMs)))
+         : String((unsigned long)0);
   j += ",\"upSec\":"; j += p4UpConnected ? (unsigned long)((millis() - p4UpConnectedMs) / 1000UL) : 0UL;
   j += ",\"stations\":"; j += String((int)WiFi.softAPgetStationNum());
   j += ",\"error\":\""; j += p4UpLastErr; j += "\"";

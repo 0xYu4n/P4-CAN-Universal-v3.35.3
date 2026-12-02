@@ -97,6 +97,7 @@
 #include "lighting/lighting_runtime.h"
 #include "continuous_ap_runtime.h"
 #include "preheat_runtime.h"
+#include "link_watch.h"   // 链路心跳看门狗：0x353/0x3F8/0x3FD/0x399 掉线检测（/api/diag/link-watch）
 #include "web_api.h"
 #include "can_runtime.h"
 #include "can_usb_logger_task.h"

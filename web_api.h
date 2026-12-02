@@ -2442,6 +2442,18 @@ static void httpWifiUplinkScan() {
   server.send(200, "application/json", j);
 }
 
+// ─── 链路心跳看门狗 ──────────────────────────────────────────
+// 四条候选心跳（0x353 / 0x3F8 / 0x3FD / 0x399）各自的最大间隔与掉线次数。
+// 屏幕黑屏时哪条掉、掉多久，就是哪一层在重启。
+static void httpLinkWatch() {
+  server.send(200, "application/json", linkWatchStatusJson());
+}
+
+static void httpLinkWatchReset() {
+  linkWatchClear();
+  server.send(200, "application/json", linkWatchStatusJson());
+}
+
 // ─── S3XY BLE multi-device HTTP ──────────────────────────────
 static void httpS3xyStats() {
   server.send(200, "application/json", s3xyStatsToJson());
@@ -7024,6 +7036,8 @@ static void webTask(void *arg) {
   server.on("/api/wifi/uplink", HTTP_GET, httpWifiUplink);
   server.on("/api/wifi/uplink", HTTP_POST, httpWifiUplink);
   server.on("/api/wifi/uplink/scan", HTTP_GET, httpWifiUplinkScan);
+  server.on("/api/diag/link-watch", HTTP_GET, httpLinkWatch);
+  server.on("/api/diag/link-watch/reset", HTTP_POST, httpLinkWatchReset);
   server.on("/api/ota/status", HTTP_GET, httpOtaStatus);
   server.on("/update", HTTP_POST, httpOtaFinish, httpOtaUpload);
 

@@ -26,3 +26,10 @@ __pycache__/
 
 # arduino-cli 编译日志
 build_log_*.log
+
+# 本地临时产物（链路看门狗调试期）
+_extract_js.py
+_zh_all.js
+build_chk.log
+build_final.log
+build_variants_zh/

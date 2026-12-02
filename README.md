@@ -75,8 +75,10 @@ Cost: high-beam strobe follows SCCM at ~5 Hz, fog lights follow the head unit at
 
 The STA used to call `WiFi.begin()` every 15 s after a disconnect, and each call triggered a 2–3 s full-channel scan — roughly 15–20% of radio time spent scanning while driving. Now:
 
-- Failure streak `p4UpFailStreak`: 15 s × 3 → 60 s × 3 → 300 s.
-- When parked (`p4UpVehicleParked()`), the interval is capped at 30 s, so arriving home doesn't mean waiting 5 minutes.
+- Failure streak `p4UpFailStreak` is still counted, but it no longer drives the retry interval.
+- **Driving (not in P): no scan is ever started.** Each `WiFi.begin()` costs a 2–3 s channel scan, which is useless on the move and drops AP clients.
+- **Just shifted into P: 15 s of radio silence for the STA**, so the hotspot is immediately connectable from a phone.
+- **Parked, settle elapsed: one attempt every 5 min** (`P4_UP_PARK_RETRY_MS`). The manual connect/scan button (`POST /api/wifi/uplink`, `/api/wifi/uplink/scan`) bypasses all of these gates.
 - `/api/wifi/uplink` reports `failStreak / retryMs / parked`.
 
 **TLSSC without a reboot**
@@ -227,9 +229,11 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 
 原来 STA 断开后固定每 15 s 调 `WiFi.begin()`，每次触发 2–3 秒全信道扫描，行驶中约 15–20% 时间射频在扫描。改为：
 
-- 连续失败计数 `p4UpFailStreak`：15 s × 3 → 60 s × 3 → 300 s；
-- 检测到已驻车（`p4UpVehicleParked()`）时上限压到 30 s，回家停车不用等 5 分钟；
-- `/api/wifi/uplink` 新增 `failStreak / retryMs / parked` 字段。
+- 连续失败计数 `p4UpFailStreak` 仍然记录，但不再驱动重试间隔（只作诊断）；
+- **行驶中（非 P 挡）一次都不扫描**：每次 `WiFi.begin()` 都要先做 2–3 秒全信道扫描，开车时没用，还会踢掉 AP 客户端；
+- **刚挂 P 挡静默 15 s**：这段时间射频只给 AP，手机能立刻连上热点；
+- **驻车且静默期过后：每 5 分钟试一次**（`P4_UP_PARK_RETRY_MS`）。手动「连接/扫描」按钮（`POST /api/wifi/uplink`、`/api/wifi/uplink/scan`）不受这些门控限制；
+- `/api/wifi/uplink` 新增 `autoRetry / driveBlocked / settleLeftMs / failStreak / retryMs / parked` 字段：`autoRetry=false` 就代表此刻不会有任何扫描。
 
 **TLSSC 免重启**
 

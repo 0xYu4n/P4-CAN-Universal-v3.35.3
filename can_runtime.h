@@ -376,6 +376,7 @@ static void p4CanDrainExtra() {
     gearHintDisplayObserveRaw(frame.bus,frame.can_id&0x1fffffffUL,frame.can_dlc,(frame.can_id&0x80000000UL)!=0,(frame.can_id&0x40000000UL)!=0,frame.data);
     if ((frame.can_id & 0xc0000000UL) != 0) continue;
     preheatRuntimeIngestPhysical(frame.bus, frame.can_id, frame.can_dlc, frame.data);
+    linkWatchObserve((uint16_t)(frame.can_id & 0x7FFUL), (uint32_t)millis());
     const uint32_t fsdEpoch=canTxEpochSnapshot(), fsdMs=(uint32_t)millis();
     feifanBatteryObserve(2, (uint16_t)(frame.can_id & 0x7FFUL), frame.can_dlc, frame.data, fsdMs);
     lightingObserve(frame.bus,(uint16_t)(frame.can_id&0x1fffffffUL),frame.can_dlc,frame.data,fsdEpoch,fsdMs);
@@ -517,6 +518,8 @@ static void canTaskNativeA(void* arg) {
       canRxObserve(CAN_RX_BUS_PARTY, frameNow);
       if ((rxf.can_id & 0xc0000000UL) == 0)
         preheatRuntimeIngestPhysical(rxf.bus, rxf.can_id, rxf.can_dlc, rxf.data);
+      if ((rxf.can_id & 0xc0000000UL) == 0)
+        linkWatchObserve((uint16_t)(rxf.can_id & 0x7FFUL), frameNow);
       if((rxf.can_id&0xc0000000UL)==0){
         feifanBatteryObserve(0, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
         lightingObserve(rxf.bus,(uint16_t)(rxf.can_id&0x1fffffffUL),rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
@@ -745,6 +748,8 @@ static void canTaskTwai(void* arg) {
       canRxObserve(CAN_RX_BUS_VH, frameNow);
       if (!f.extd && !f.rtr)
         preheatRuntimeIngestPhysical(p4CanBusB(), f.identifier, f.data_length_code, f.data);
+      if (!f.extd && !f.rtr)
+        linkWatchObserve((uint16_t)f.identifier, (uint32_t)millis());
       // Only standard 11-bit DATA frames may reach Tesla decoders or TX paths.
       if (!canUsbPassive() && !f.extd && !f.rtr && f.data_length_code <= 8 && f.identifier <= 0x7ff) {
         canTxMarkFresh(CAN_TX_FRESH_VH);
