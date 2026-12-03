@@ -324,5 +324,25 @@ int main(){
  assert(configs[2].controller_id==2&&configs[2].tx_io==26&&configs[2].rx_io==27);
  assert(p4CanReinstall(0,true)&&configs[0].tx_io==22&&configs[0].rx_io==23&&configs[0].mode==TWAI_MODE_LISTEN_ONLY);
  assert(p4CanStopAll());
+ // Vehicle power-on duration must ignore out-of-order concurrent RX stamps
+ // while still timing out after real bus inactivity.
+ p4VehicleAwake=false;p4VehicleWakeStartMs=0;p4VehicleLastAnyRxMs=0;
+ bool awake=false;uint32_t powerOnS=999;
+ fakeTime=1000;p4VehiclePowerOnSnapshot(awake,powerOnS);
+ assert(!awake && powerOnS==0);
+ p4VehicleObserveCanActivity(1000);
+ fakeTime=45000;p4VehicleObserveCanActivity(25000);
+ p4VehicleObserveCanActivity(45000);
+ // Out-of-order older stamp (preempted RX task crossing a ms tick) must not rewind or reset.
+ p4VehicleObserveCanActivity(44999);
+ p4VehiclePowerOnSnapshot(awake,powerOnS);
+ assert(awake && powerOnS==44 && p4VehicleWakeStartMs==1000 && p4VehicleLastAnyRxMs==45000);
+ // Exceeding sleep timeout drops awake and restarts wake timer on the next RX.
+ fakeTime=45000+P4_VEHICLE_SLEEP_TIMEOUT_MS;
+ p4VehiclePowerOnSnapshot(awake,powerOnS);
+ assert(!awake && powerOnS==0 && p4VehicleLastAnyRxMs==0);
+ fakeTime+=1234;p4VehicleObserveCanActivity(fakeTime);
+ fakeTime+=2500;p4VehiclePowerOnSnapshot(awake,powerOnS);
+ assert(awake && powerOnS==2);
  puts("PASS: five profiles, pin maps, origin-preserving TX, three listen-only controllers, invalid frames, partial init/teardown, recovery timeout, USB v2 and third-bus capture");
 }

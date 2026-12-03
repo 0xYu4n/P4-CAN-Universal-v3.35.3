@@ -182,35 +182,63 @@ static portMUX_TYPE p4VehicleWakeMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool p4VehicleAwake = false;
 static volatile uint32_t p4VehicleWakeStartMs = 0;
 static volatile uint32_t p4VehicleLastAnyRxMs = 0;
-static constexpr uint32_t P4_VEHICLE_SLEEP_TIMEOUT_MS = 10000u;
+static constexpr uint32_t P4_VEHICLE_SLEEP_TIMEOUT_MS = 30000u;
 
+// Track continuous vehicle CAN activity across concurrent RX tasks without
+// unsigned underflow when a preempted task passes an older millis() stamp.
 static inline void p4VehicleObserveCanActivity(uint32_t nowMs) {
   const uint32_t stamp = nowMs ? nowMs : 1u;
-  const uint32_t prev = __atomic_exchange_n(&p4VehicleLastAnyRxMs, stamp, __ATOMIC_RELAXED);
-  const bool awake = __atomic_load_n(&p4VehicleAwake, __ATOMIC_RELAXED);
-  if (!awake || prev == 0u || (uint32_t)(stamp - prev) >= P4_VEHICLE_SLEEP_TIMEOUT_MS) {
-    portENTER_CRITICAL(&p4VehicleWakeMux);
-    if (!p4VehicleAwake || prev == 0u || (uint32_t)(stamp - prev) >= P4_VEHICLE_SLEEP_TIMEOUT_MS) {
-      p4VehicleWakeStartMs = stamp;
-      __atomic_store_n(&p4VehicleAwake, true, __ATOMIC_RELAXED);
+  if (__atomic_load_n(&p4VehicleAwake, __ATOMIC_ACQUIRE)) {
+    uint32_t prev = __atomic_load_n(&p4VehicleLastAnyRxMs, __ATOMIC_RELAXED);
+    while (prev != 0u) {
+      const int32_t delta = (int32_t)(stamp - prev);
+      if (delta <= 0) return;
+      if ((uint32_t)delta >= P4_VEHICLE_SLEEP_TIMEOUT_MS) break;
+      if (__atomic_compare_exchange_n(&p4VehicleLastAnyRxMs, &prev, stamp, false,
+                                      __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        return;
+      }
     }
-    portEXIT_CRITICAL(&p4VehicleWakeMux);
   }
+  portENTER_CRITICAL(&p4VehicleWakeMux);
+  const uint32_t curPrev = __atomic_load_n(&p4VehicleLastAnyRxMs, __ATOMIC_RELAXED);
+  const int32_t curDelta = curPrev != 0u ? (int32_t)(stamp - curPrev)
+                                         : (int32_t)P4_VEHICLE_SLEEP_TIMEOUT_MS;
+  if (curPrev != 0u && curDelta <= 0) {
+    portEXIT_CRITICAL(&p4VehicleWakeMux);
+    return;
+  }
+  if (!p4VehicleAwake || curPrev == 0u || (uint32_t)curDelta >= P4_VEHICLE_SLEEP_TIMEOUT_MS) {
+    p4VehicleWakeStartMs = stamp;
+    __atomic_store_n(&p4VehicleAwake, true, __ATOMIC_RELEASE);
+  }
+  __atomic_store_n(&p4VehicleLastAnyRxMs, stamp, __ATOMIC_RELAXED);
+  portEXIT_CRITICAL(&p4VehicleWakeMux);
 }
 
 static inline void p4VehiclePowerOnSnapshot(bool &awakeOut, uint32_t &powerOnSecOut) {
-  const uint32_t nowMs = (uint32_t)millis();
   portENTER_CRITICAL(&p4VehicleWakeMux);
-  const uint32_t lastRx = p4VehicleLastAnyRxMs;
+  const uint32_t nowMs = (uint32_t)millis();
+  uint32_t lastRx = __atomic_load_n(&p4VehicleLastAnyRxMs, __ATOMIC_RELAXED);
   const uint32_t startMs = p4VehicleWakeStartMs;
-  const bool active = p4VehicleAwake && lastRx != 0u &&
-                      (uint32_t)(nowMs - lastRx) < P4_VEHICLE_SLEEP_TIMEOUT_MS;
+  const int32_t idleMs = lastRx != 0u ? (int32_t)(nowMs - lastRx)
+                                      : (int32_t)P4_VEHICLE_SLEEP_TIMEOUT_MS;
+  bool active = p4VehicleAwake && lastRx != 0u &&
+                idleMs < (int32_t)P4_VEHICLE_SLEEP_TIMEOUT_MS;
   if (!active && p4VehicleAwake) {
-    p4VehicleAwake = false;
-    p4VehicleWakeStartMs = 0u;
+    if (lastRx == 0u ||
+        __atomic_compare_exchange_n(&p4VehicleLastAnyRxMs, &lastRx, 0u, false,
+                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+      p4VehicleAwake = false;
+      p4VehicleWakeStartMs = 0u;
+    } else {
+      active = true;
+    }
   }
+  int32_t elapsedMs = active ? (int32_t)(nowMs - startMs) : 0;
+  if (elapsedMs < 0) elapsedMs = 0;
   awakeOut = active;
-  powerOnSecOut = active ? (uint32_t)((nowMs - startMs) / 1000u) : 0u;
+  powerOnSecOut = active ? (uint32_t)elapsedMs / 1000u : 0u;
   portEXIT_CRITICAL(&p4VehicleWakeMux);
 }
 
