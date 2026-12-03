@@ -1228,6 +1228,11 @@ static void systemCoreWriteStatus(JsonWriterArduino &jw) {
   jw.u32("cpuFreqMHz", ESP.getCpuFreqMHz());
   jw.u32("cpuCores", ESP.getChipCores());
   jw.u32("uptimeS", (uint32_t)((millis() - bootTime) / 1000));
+  bool vehicleAwake = false;
+  uint32_t vehiclePowerOnS = 0;
+  p4VehiclePowerOnSnapshot(vehicleAwake, vehiclePowerOnS);
+  jw.boolean("vehicleAwake", vehicleAwake);
+  jw.u32("vehiclePowerOnS", vehiclePowerOnS);
   if (canTaskNativeAHandle) jw.u32("stackCanA", (uint32_t)uxTaskGetStackHighWaterMark(canTaskNativeAHandle));
   if (canTaskTwaiHandle) jw.u32("stackCanB", (uint32_t)uxTaskGetStackHighWaterMark(canTaskTwaiHandle));
   if (canSupervisorHandle) jw.u32("stackCanSup", (uint32_t)uxTaskGetStackHighWaterMark(canSupervisorHandle));

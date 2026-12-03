@@ -178,9 +178,47 @@ static bool p4CanStopAll() {
   }
   return ok;
 }
+static portMUX_TYPE p4VehicleWakeMux = portMUX_INITIALIZER_UNLOCKED;
+static volatile bool p4VehicleAwake = false;
+static volatile uint32_t p4VehicleWakeStartMs = 0;
+static volatile uint32_t p4VehicleLastAnyRxMs = 0;
+static constexpr uint32_t P4_VEHICLE_SLEEP_TIMEOUT_MS = 10000u;
+
+static inline void p4VehicleObserveCanActivity(uint32_t nowMs) {
+  const uint32_t stamp = nowMs ? nowMs : 1u;
+  const uint32_t prev = __atomic_exchange_n(&p4VehicleLastAnyRxMs, stamp, __ATOMIC_RELAXED);
+  const bool awake = __atomic_load_n(&p4VehicleAwake, __ATOMIC_RELAXED);
+  if (!awake || prev == 0u || (uint32_t)(stamp - prev) >= P4_VEHICLE_SLEEP_TIMEOUT_MS) {
+    portENTER_CRITICAL(&p4VehicleWakeMux);
+    if (!p4VehicleAwake || prev == 0u || (uint32_t)(stamp - prev) >= P4_VEHICLE_SLEEP_TIMEOUT_MS) {
+      p4VehicleWakeStartMs = stamp;
+      __atomic_store_n(&p4VehicleAwake, true, __ATOMIC_RELAXED);
+    }
+    portEXIT_CRITICAL(&p4VehicleWakeMux);
+  }
+}
+
+static inline void p4VehiclePowerOnSnapshot(bool &awakeOut, uint32_t &powerOnSecOut) {
+  const uint32_t nowMs = (uint32_t)millis();
+  portENTER_CRITICAL(&p4VehicleWakeMux);
+  const uint32_t lastRx = p4VehicleLastAnyRxMs;
+  const uint32_t startMs = p4VehicleWakeStartMs;
+  const bool active = p4VehicleAwake && lastRx != 0u &&
+                      (uint32_t)(nowMs - lastRx) < P4_VEHICLE_SLEEP_TIMEOUT_MS;
+  if (!active && p4VehicleAwake) {
+    p4VehicleAwake = false;
+    p4VehicleWakeStartMs = 0u;
+  }
+  awakeOut = active;
+  powerOnSecOut = active ? (uint32_t)((nowMs - startMs) / 1000u) : 0u;
+  portEXIT_CRITICAL(&p4VehicleWakeMux);
+}
+
 static void p4CanObserveRx(uint8_t bus) {
+  const uint32_t nowMs = (uint32_t)millis();
   __atomic_add_fetch(&p4CanRxCount[bus], 1U, __ATOMIC_RELAXED);
-  __atomic_store_n(&p4CanLastRxMs[bus], (uint32_t)millis(), __ATOMIC_RELAXED);
+  __atomic_store_n(&p4CanLastRxMs[bus], nowMs, __ATOMIC_RELAXED);
+  p4VehicleObserveCanActivity(nowMs);
 }
 static void p4CanPublishStatus(uint8_t bus, const twai_status_info_t &st) {
   P4_CAN_DIAG_STATUS(bus, st, 0u);
