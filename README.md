@@ -7,20 +7,7 @@ A customized fork of **P4-CAN Universal v3.35.3** by [@06066060606060](https://g
 The dashboard is a single-page web app embedded in the firmware (gzip-compressed into flash). Open it from a phone connected to the board's access point.
 
 - Upstream: [06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock) (GPL-3.0)
-- Releases (latest tag `v3.35.3-amen.4`): `P4-CAN-Universal-v3.35.3.ino.bin` for OTA, `P4-CAN-Universal-v3.35.3.ino.merged.bin` (32 MB, full flash image, flash at `0x0`) for USB/esptool
-
-## Screenshots
-
-<p align="left">
-  <img src="docs/screenshots/home.png" width="330" alt="Dashboard home: vehicle card, uptime since this wake, gear, Autopilot state, BMS ring, bus state">
-  <img src="docs/screenshots/service_mode_tlssc.png" width="330" alt="Maintenance mode: banned vehicle, TLSSC restore, TLSSC anti-restart, sparse lease switch with live counters">
-</p>
-
-Left: the home / status page. Vehicle card top-left carries the uptime of *this* wake (`已上电 · 1h 38m`, straight from the board's `uptimeS` — the board is fed off the car's 12 V, so a power cut zeroes it), gear, Autopilot and NOA state, the BMS ring decoded live from `0x292` / `0x33A`, three-bus health and injection counters.
-
-Right: Maintenance mode — 被封车辆 / TLSSC 恢复 / TLSSC 免重启, and the **稀疏租约模式** switch this build adds. The grey line under the switches is live: frames replayed, failures, yields, car-side `0x331` count, current lease (120 s / 40 frames), free renewals and the per-cycle frame budget.
-
-Both are real captures from the car-mounted board over its own Wi-Fi (480 pt wide, 2× DPR) — no mock data. The car was parked and awake, which is why gear shows `—`, Autopilot `未激活` and the counters are small.
+- Releases (latest tag `v3.35.3-amen.7`): `P4-CAN-Universal-v3.35.3.ino.bin` for OTA, `P4-CAN-Universal-v3.35.3.ino.merged.bin` (32 MB, full flash image, flash at `0x0`) for USB/esptool
 
 ---
 
@@ -69,7 +56,7 @@ Cost: high-beam strobe follows SCCM at ~5 Hz, fog lights follow the head unit at
 - Persisted in NVS (namespace `master`, key `kill`); boot prints `MASTER KILL is ON (NVS)`.
 - API: `GET/POST /api/features/master` (`?kill=0|1`), deliberately **not** gated by the lab switch.
 - Entry point is the first row of the *Experimental* page only ("全部功能总开关"). Home and Settings pages are unchanged.
-- Semantics: only CAN transmission is blocked; Wi-Fi, the web UI and diagnostics keep working; TLSSC restore stops as well.
+- Semantics: only CAN transmission is blocked; Wi-Fi, the web UI and diagnostics keep working.
 
 **Wi-Fi uplink reconnect backoff**
 
@@ -81,17 +68,12 @@ The STA used to call `WiFi.begin()` every 15 s after a disconnect, and each call
 - **Parked, settle elapsed: one attempt every 5 min** (`P4_UP_PARK_RETRY_MS`). The manual connect/scan button (`POST /api/wifi/uplink`, `/api/wifi/uplink/scan`) bypasses all of these gates.
 - `/api/wifi/uplink` reports `failStreak / retryMs / parked`.
 
-**TLSSC without a reboot**
-
-`feifan_eap_norestart.h` lays the patched `0x331` DAS configuration on the bus from the first frame after boot, so the head unit recognises it without a restart. Only active with *Banned Vehicle* + *TLSSC Restore* both enabled.
-
-**Dashboard**
+**Dashboard & Lighting UI**
 
 - Settings became an iOS-style list: 30 px rounded coloured icon, title, runtime subtitle, chevron, whole row tappable, one card per group (replacing the 4-column grid).
 - "Display" card pinned on top: appearance (system / light / dark) and refresh interval (250 / 500 / 1000 ms) as segmented rows.
 - "Quick switches" card: ISA suppression, driver monitoring, S3XY buttons, LAB menu.
-- "Ban & restore" card: banned vehicle, TLSSC restore — red card, red text, double confirmation.
-- Fixed mismatched settings entries (the old "TLSSC no restart" pointed at the traffic-light panel); split into "Traffic light control" and "TLSSC no restart" (jumps to the page owning `0x331`).
+- Enabled "Horn Flash High Beam" (`hornFlash`) in the frontend for stalkless profiles (`BODY` TX supported, using `0x3E9`), matching backend support.
 - Full Chinese localisation, including runtime subtitles.
 
 ---
@@ -125,7 +107,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=32M
 
 > Do not use `--output-dir` pointed at an old directory: it will not overwrite the previous artefacts and it is easy to flash the wrong build. Always check the timestamp of `build/*.ino.bin` afterwards.
 
-A full build takes 20–30 minutes. Current release (`v3.35.3-amen.4`): sketch 1,811,804 B (38 %), app image 1,812,512 B, merged 32 MB image 33,554,432 B.
+A full build takes 20–30 minutes. Current release (`v3.35.3-amen.7`): sketch 1,816,434 B (38 %), app image 1,817,136 B, merged 32 MB image 33,554,432 B.
 
 ## Flash
 
@@ -148,7 +130,7 @@ Alternatively write the app image into both OTA slots (`0x10000` and `0x490000`,
 
 ## Disclaimer
 
-This is a personal, experimental tool for a privately owned vehicle. It modifies ordinary CAN frames on the vehicle bus. Some features conflict with Tesla's terms of service and with local regulations; **you are on your own**. Bad frames can crash the head unit, disable features, or get a vehicle banned. Validate on a bench with an isolated bus before touching a real car.
+This is a personal, experimental tool for a privately owned vehicle. It modifies ordinary CAN frames on the vehicle bus. Some features conflict with Tesla's terms of service and with local regulations; **you are on your own**. Bad frames can crash the head unit or disable features. Validate on a bench with an isolated bus before touching a real car.
 
 This branch is maintained by AMEN and is not affiliated with the upstream author, who is not responsible for any change made here.
 
@@ -165,20 +147,7 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 面板是内嵌在固件里的单页 Web 应用（gzip 后写入 flash），纯中文界面，手机连上板子热点即可打开。
 
 - 上游主项目：[06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock)（GPL-3.0）
-- 发布包（最新标签 `v3.35.3-amen.4`）：`P4-CAN-Universal-v3.35.3.ino.bin` 用于 OTA；`P4-CAN-Universal-v3.35.3.ino.merged.bin`（32 MB 整片镜像，从 `0x0` 写入）用于 USB 刷写
-
-## 界面截图
-
-<p align="left">
-  <img src="docs/screenshots/home.png" width="330" alt="首页：车辆卡、本次上电时长、挡位、自动驾驶状态、BMS 环图、三路总线状态">
-  <img src="docs/screenshots/service_mode_tlssc.png" width="330" alt="维护模式：被封车辆、TLSSC 恢复、TLSSC 免重启、稀疏租约模式开关与实时计数">
-</p>
-
-左：首页 / 状态页。车辆卡左下是**本次上电**时长（`已上电 · 1h 38m`，直接取板子自己的 `uptimeS`——板子吃车的 12V，断电即归零），上面是挡位、自动驾驶与 NOA 状态，电池环图实时解析 `0x292` / `0x33A`，下面是三路总线健康度与注入计数。
-
-右：维护模式——被封车辆 / TLSSC 恢复 / TLSSC 免重启，以及本版新加的**稀疏租约模式**开关。开关下面那行灰字是活的：补发帧数、失败、让位、车端 `0x331` 帧数、当前租约（120s / 40 帧）、免费续租次数、周期帧预算。
-
-两张都是车上那块板子经自己热点抓的实拍（480 pt 宽、2 倍像素密度），不是 mock 数据。当时车停着但醒着，所以挡位显示 `—`、自动驾驶 `未激活`、计数也都还很小。
+- 发布包（最新标签 `v3.35.3-amen.7`）：`P4-CAN-Universal-v3.35.3.ino.bin` 用于 OTA；`P4-CAN-Universal-v3.35.3.ino.merged.bin`（32 MB 整片镜像，从 `0x0` 写入）用于 USB 刷写
 
 ## 上游项目与致谢
 
@@ -223,7 +192,7 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 - NVS 持久化：namespace `master`，key `kill`；启动时串口打印 `MASTER KILL is ON (NVS)`。
 - API：`GET/POST /api/features/master`（`?kill=0|1`），**不受 LAB 开关门控**。
 - 入口只放「实验」页卡片首行「全部功能总开关」，首页与设置页不动。
-- 语义：只拦 CAN 发送，Wi-Fi / 网页 / 诊断不受影响；TLSSC 恢复也会一起停。
+- 语义：只拦 CAN 发送，Wi-Fi / 网页 / 诊断不受影响。
 
 **Wi-Fi 中继重连退避**
 
@@ -235,17 +204,12 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 - **驻车且静默期过后：每 5 分钟试一次**（`P4_UP_PARK_RETRY_MS`）。手动「连接/扫描」按钮（`POST /api/wifi/uplink`、`/api/wifi/uplink/scan`）不受这些门控限制；
 - `/api/wifi/uplink` 新增 `autoRetry / driveBlocked / settleLeftMs / failStreak / retryMs / parked` 字段：`autoRetry=false` 就代表此刻不会有任何扫描。
 
-**TLSSC 免重启**
-
-`feifan_eap_norestart.h`：上电后从第一帧起就把补丁过的 `0x331` DAS 配置铺在总线上，车机不再需要重启即可识别。仅在「被封车辆」+「TLSSC 恢复」都开启时生效。
-
-**Web 面板**
+**Web 面板与灯光开关**
 
 - 设置页由 4 列宫格改为 iOS 设置风格的小图标列表：30 px 圆角彩色图标 + 标题 + 状态副标题 + 右侧 chevron，整行可点，每组分一张卡。
 - 「显示」卡置顶：外观（跟随 / 浅色 / 深色）、刷新间隔（250 / 500 / 1000 ms），分段控件行式排布。
 - 「快速开关」卡：ISA 抑制、驾驶员监控、S3XY 按键、LAB 菜单，iOS 拨杆行。
-- 「封禁与恢复」卡：被封车辆、TLSSC 恢复，红卡红字，需二次确认。
-- 修正设置项与二级面板错配（原「TLSSC 免重启」指向红绿灯控制面板），拆为「红绿灯控制」+「TLSSC 免重启」（跳转 `0x331` 所在页）。
+- 恢复无拨杆车型前端「喇叭闪远光」开关（`BODY` 总线可写即可开启，走 `0x3E9` 通路，与后端对齐）。
 - 全量中文化，含状态副标题运行时文案。
 
 ## 硬件与接线
@@ -277,7 +241,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=32M
 
 > 注意：不要用 `--output-dir` 输出到旧目录，它不会覆盖旧产物，容易把上一版刷进去。编译完核对 `build/*.ino.bin` 的时间戳。
 
-全量编译约 20–30 分钟。当前发布包：Sketch 1,706,898 B，app 镜像 1,707,600 B，整片合并镜像 33,554,432 B。
+全量编译约 20–30 分钟。当前发布包：Sketch 1,816,434 B，app 镜像 1,817,136 B，整片合并镜像 33,554,432 B。
 
 ## 刷写
 
@@ -300,7 +264,7 @@ esptool.py --chip esp32p4 -p COM5 write_flash 0x0 P4-CAN-Universal-v3.35.3.ino.m
 
 ## 免责声明
 
-本项目为个人车辆上的本地实验性工具，改动的是车辆总线上的普通 CAN 帧。部分功能与 Tesla 的服务条款、当地法规存在冲突风险，**使用后果自负**；不当发帧可能造成车机异常、功能受限甚至车辆被封禁。请先在隔离总线的台架环境验证，再决定是否上车。
+本项目为个人车辆上的本地实验性工具，改动的是车辆总线上的普通 CAN 帧。部分功能与 Tesla 的服务条款、当地法规存在冲突风险，**使用后果自负**；不当发帧可能造成车机异常或功能受限。请先在隔离总线的台架环境验证，再决定是否上车。
 
 本分支由 AMEN 维护，与上游作者无隶属关系；上游不对本分支的任何改动负责。
 

@@ -1,13 +1,14 @@
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-04（amen.7）
+
+- Fix vehicle CAN power-on clock (`vehiclePowerOnS`) resetting across concurrent CAN RX tasks due to unsigned timestamp underflow, and raise `P4_VEHICLE_SLEEP_TIMEOUT_MS` from 10 s to 30 s (`p4_can.h`).
+- Enable the frontend "Horn Flash High Beam" toggle (`#lightingHornFlash`) for stalkless profiles whenever `BODY` TX is supported (aligning UI gating with the existing `0x3E9` backend path in `lighting/lighting_runtime.h` and `lighting/lighting_web.h`).
+- Clean up repository documentation and remove screenshots.
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-02（amen.4）
 
 本分支改动，基于上游 v3.35.3。上游来源与致谢见 README「上游项目与致谢」。
 
-- Add **sparse lease mode** for TLSSC anti-restart (NVS `eapLease`, default on; toggle in Service Mode under "TLSSC 免重启"). One lease is 120 s and at most 40 frames, paced by burst index: 200 ms for frames 0–4, 2 s for 5–24, 5 s from 25 on. A `0x331` gap of ≥2 s ("true frame") re-opens a full lease and does **not** consume the 3-re-arm budget — that is the only moment the head unit is actually re-reading its DAS config. Turning the switch off restores the previous 180 s / 1800-frame / 10 Hz behaviour with its 3-re-arm cap.
-- Add two hard caps per wake cycle in lease mode: **30 minutes** cumulative replay time and **600 frames** total. Both reset only after the whole bus has been idle ≥60 s (a real sleep), so a head unit that keeps talking cannot keep us pumping.
-- Add a **100 ms receive-age gate** on `0x331`: a frame that sat in the RX queue longer than 100 ms is dropped outright — not cached, not rewritten, not echoed, no lease renewal — and counted as `echoStale`. Feeding a stale DAS state back onto the bus is worse than staying quiet.
 - The `0x3FD` MUX0 clone path (`injectTLSSC`) now receives the real dequeue timestamp instead of `millis()` at processing time, so the existing 100 ms gate in `fsdSettingsTransmit()` actually enforces; previously it compared against itself and always passed.
-- Status and UI: `/api/feifan/status` adds `lease`, `leaseRenew`, `leaseCycleFrames`, `leaseCycleFramesMax`, `echoStale`; `windowMs` / `maxFrames` / `cycleLeft` now follow the active mode. The Service Mode status line shows lease window/frames, free renewals, cycle frame budget and stale drops.
-- Flashed over OTA and verified on the car: 1,812,512 B, `lease=true`, `windowMs=120000`, `maxFrames=40`, `leaseCycleFramesMax=600`.
 
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-11-30
 
@@ -19,13 +20,10 @@
 - Reduce parked R79 arbitration noise: `r79TxDecisionPure()` no longer sends `0x3FD` by default outside AP.
 - Fix Lighting tearing the BODY bus: injections now follow a fresh factory frame (`LIGHTING_FOLLOW_WINDOW_MS = 40` token model) instead of re-posting 0x249 / 0x273 on a 100 ms half-period, 0x273 gains echo filtering, and the module self-fuses to IDLE after 3 consecutive TX failures. 0x3E9 AP high-beam / dynamic brake now follow-frame instead of the former >=20 ms floor re-post.
 - Add BMS data to the home page from `0x292` (SOCave) and `0x33A` (UI_Range / UI_SOC), with a graceful "0x292/0x33A not received" fallback.
-- Add TLSSC no-restart: patch the `0x331` DAS configuration from the first frame after boot so the head unit recognises it without a reboot (requires Banned Vehicle + TLSSC Restore).
 - Rebuild the dashboard: companion-style home page (vehicle card, tinted metric tiles, battery ring, row switches), iOS-style settings list, full zh-CN, corrected settings-to-panel mapping.
-- TLSSC no-restart hardening: the replay window is now 180 s / 1800 frames, and wake events may extend it at most 3 times (≥30 s apart, ≤10 min per cycle) instead of re-arming on every wake, so the board no longer pumps `0x331` indefinitely. A reboot ring buffer (`rebootEvents` / `rebootLog[]`, last 6) records every `0x331` gap seen while armed, so a head-unit reboot is visible in `/api/feifan/status` instead of being inferred from a blank screen.
 - Home page "已同步 · time" is now "已上电 · elapsed", driven by the board uptime (`/api/system/stats?section=system`), i.e. how long the car has been awake since 12 V came up.
 - Battery ring now floors SOC like the head unit does (`68.9 %` shows as `68 %`, not `69 %`), and the `%` glyph is anchored as a superscript inside the ring instead of hanging off the baseline.
 - Add a gear button to the top-right of the home vehicle card: it opens a model picker (Model S / 3 / X / Y, each with two generations), switches the hero artwork and the model badge, and remembers the choice in `localStorage`. Display only — the CAN vehicle profile is untouched.
-- Mirror the "TLSSC anti-restart" switch into Service Mode, next to Banned Car and TLSSC Restore, with a live status line (replay OK/FAIL, stock `0x331` frames, re-arm budget, recorded reboots). Same NVS key (`eapNr`), so the two entries stay in sync; the Experimental page entry is unchanged.
 
 # P4-CAN Universal v3.35.3 — 2026-11-19
 
@@ -50,7 +48,6 @@ Isolate implementation in lighting/: reuse the supplied pure reference, persist 
 
 - Replace the Settings Firmware row with a clickable About page showing the current firmware version, the project source repository and Discord invitation. 
 - Add Service mode. Enter Service Mode sends one frame per click, without automatic retry or replay.
-- Add TLSSC Restore feature. 
 - Add FSD visualisation settings.
 - Generate dashboard_demo.html from the current source with standalone Model Y preview and local LAB navigation.
 
@@ -315,7 +312,7 @@ Build-only correction: accept only Arduino's exact leading #line 1 directive for
 - Expand full Settings controls inline with one item open at a time, including nested Mode H tuning. Poll only the open item. Preserve auto-save/Apply semantics, capture persistence and reset behavior, with common save-result feedback and short English labels.
 - Move AP Control into R79 Mode and retain Timing Capture. Remove the menu visibility flag requirement from AP Control configuration only; runtime AP/transport safety remains. Consolidate Bluetooth Master into Wireless and retain the Devices shortcut.
 - Leave only CAN Research Capture in LAB. Remove the five retired LAB screens and its live status board while retaining their existing firmware implementations.
-- Fully remove Banned Car/TLSSC Restore state, profile capabilities, APIs and dedicated 0x331 path; preserve ordinary TLSSC. Keep cfg3282 at 14 bytes, ignore retired offsets 2/4 and write zero without shifting active settings.
+- Preserve ordinary TLSSC. Keep cfg3282 at 14 bytes, ignore retired offsets 2/4 and write zero without shifting active settings.
 - Rework Diagnostics for P4, measured internal RAM/PSRAM, Hosted C6/Wi-Fi, BLE and three physical TWAI controllers. Add validated section-specific stats, actual configured bitrate and counter lifetime metadata. Mark unavailable/stale telemetry; distinguish queue acceptance from wire completion.
 - Reuse shared detail components in inline cards, wrap narrow selectors, improve 320px diagnostic readability and supply dark tokens for an unknown AP state. Preserve pin map, active CAN policies/waits/routes, recorder and BLE ECC/security fixes.
 
