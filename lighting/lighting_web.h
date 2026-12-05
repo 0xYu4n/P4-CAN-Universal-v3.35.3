@@ -24,6 +24,7 @@ static void httpLightingStats(){
   const bool stalklessGesture=lightingStalklessGesture;
   const uint8_t doubleFlashCount=lightingDoubleFlashCount;
   const bool lowBeamFollow=lightingLowBeamFollowStrobe;
+  const bool frontFogFollow=lightingFrontFogFollowStrobe;
   const bool corneringFog=lightingCorneringFog;
   const bool extLatched=lightingState.ext.latchedHighBeam;
   const bool extHoldStrobe=lightingState.ext.holdStrobeActive;
@@ -48,6 +49,7 @@ static void httpLightingStats(){
   jw.boolean("stalklessGesture",stalklessGesture);
   jw.u32("doubleFlashCount",doubleFlashCount);
   jw.boolean("lowBeamFollow",lowBeamFollow);
+  jw.boolean("frontFogFollow",frontFogFollow);
   jw.boolean("corneringFog",corneringFog);
   jw.boolean("extLatched",extLatched);
   jw.boolean("extHoldStrobe",extHoldStrobe);
@@ -66,6 +68,7 @@ static void httpLightingUpdate(){
   bool stalklessGesture=lightingStalklessGesture;
   uint8_t doubleFlashCount=lightingDoubleFlashCount;
   bool lowBeamFollow=lightingLowBeamFollowStrobe;
+  bool frontFogFollow=lightingFrontFogFollowStrobe;
   bool corneringFog=lightingCorneringFog;
   portEXIT_CRITICAL(&lightingSettingsMux);
   const bool hasAp=server.hasArg("apForcedHighBeam");
@@ -79,9 +82,10 @@ static void httpLightingUpdate(){
   const bool hasStalklessGesture=server.hasArg("stalklessGesture");
   const bool hasDoubleFlash=server.hasArg("doubleFlashCount");
   const bool hasLowBeamFollow=server.hasArg("lowBeamFollow");
+  const bool hasFrontFogFollow=server.hasArg("frontFogFollow");
   const bool hasCorneringFog=server.hasArg("corneringFog");
   if(!hasAp&&!hasBrake&&!hasStrobeGesture&&!hasStrobeActive&&!hasPilotMode&&!hasRevFog&&!hasHornFlash&&!hasBurst&&
-     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasCorneringFog){
+     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog){
     server.send(400,"application/json","{\"error\":\"no-setting\"}");return;
   }
   if(hasAp&&!lightingHttpBool("apForcedHighBeam",permission)){server.send(400,"application/json","{\"error\":\"invalid-permission\"}");return;}
@@ -108,17 +112,18 @@ static void httpLightingUpdate(){
     doubleFlashCount=c;
   }
   if(hasLowBeamFollow&&!lightingHttpBool("lowBeamFollow",lowBeamFollow)){server.send(400,"application/json","{\"error\":\"invalid-low-beam-follow\"}");return;}
+  if(hasFrontFogFollow&&!lightingHttpBool("frontFogFollow",frontFogFollow)){server.send(400,"application/json","{\"error\":\"invalid-front-fog-follow\"}");return;}
   if(hasCorneringFog&&!lightingHttpBool("corneringFog",corneringFog)){server.send(400,"application/json","{\"error\":\"invalid-cornering-fog\"}");return;}
   bool burstReq=false;
   if(hasBurst&&!lightingHttpBool("rearFogBurst",burstReq)){server.send(400,"application/json","{\"error\":\"invalid-rear-fog-burst\"}");return;}
-  if((hasAp&&permission&&!P4_LIGHTING_BODY_TX_SUPPORTED())||((hasStrobeGesture||hasStrobeActive||hasPilotMode||hasRevFog||hasHornFlash||hasBurst||hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasCorneringFog)&&!P4_LIGHTING_BODY_TX_SUPPORTED())){
+  if((hasAp&&permission&&!P4_LIGHTING_BODY_TX_SUPPORTED())||((hasStrobeGesture||hasStrobeActive||hasPilotMode||hasRevFog||hasHornFlash||hasBurst||hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasFrontFogFollow||hasCorneringFog)&&!P4_LIGHTING_BODY_TX_SUPPORTED())){
     server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;
   }
   if(hasAp||hasBrake||hasStrobeGesture||hasPilotMode||hasRevFog||hasHornFlash){
     if(!lightingSettingsSaveAll(permission,mode,strobeGesture,pilotMode,reverseRearFog,hornFlash)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}
   }
-  if(hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasCorneringFog){
-    if(!lightingExtSettingsSave(stalklessGesture,doubleFlashCount,lowBeamFollow,corneringFog)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}
+  if(hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasFrontFogFollow||hasCorneringFog){
+    if(!lightingExtSettingsSave(stalklessGesture,doubleFlashCount,lowBeamFollow,corneringFog,frontFogFollow)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}
   }
   if(hasStrobeActive&&!lightingSetStrobeActive(strobeActiveReq)){
     server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;

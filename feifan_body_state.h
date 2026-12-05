@@ -26,9 +26,10 @@ struct FeifanBodySnapshot {
   bool lowBeamOn, highBeamOn, frontFogOn, hazardOn;
   bool turnLeftOn, turnRightOn;
   int16_t steeringDeciDeg; // 0.1 deg, +left or +right per car calibration (magnitude used for cornering)
-  // CAN 0x31F TPMS [FL, FR, RL, RR]
-  uint16_t canTpmsKpa[4];  // 0.1 kPa * 10? stored as kPa x 10 (raw * 25 -> 0.025 bar = 2.5 kPa = 25 x 0.1 kPa)
+  // CAN 0x219 / 0x31F TPMS [FL, FR, RL, RR]
+  uint16_t canTpmsKpa[4];    // 0.1 kPa * 10 stored as kPa x 10 (raw * 25 -> 0.025 bar = 2.5 kPa)
   int16_t canTpmsTempC[4];
+  uint16_t canTpmsBattMv[4];
 };
 
 static portMUX_TYPE ffBodyMux = portMUX_INITIALIZER_UNLOCKED;
@@ -121,6 +122,25 @@ static inline void feifanBodyObserve(uint8_t bus, uint16_t id, uint8_t dlc,
       ffBodyState.valid129 = true;
       ffBodyState.last129Ms = stamp;
       ffBodyState.steeringDeciDeg = deciDeg;
+      portEXIT_CRITICAL(&ffBodyMux);
+    }
+    return;
+  }
+
+  if (bus != P4_PARTY && id == 0x219u && dlc >= 5u) {
+    const uint8_t loc = data[4] & 0x07u;
+    const uint8_t idx = data[0] & 0x03u;
+    const uint8_t w = (loc < 4u) ? loc : idx;
+    const uint8_t pr = data[1];
+    const uint8_t tr = data[2];
+    const uint8_t vb = data[3];
+    if (w < 4u && (pr > 0u && pr < 0xFFu)) {
+      portENTER_CRITICAL(&ffBodyMux);
+      ffBodyState.valid31F = true;
+      ffBodyState.last31FMs = stamp;
+      ffBodyState.canTpmsKpa[w] = (uint16_t)pr * 25u;
+      if (tr < 0xFFu) ffBodyState.canTpmsTempC[w] = (int16_t)tr - 40;
+      if (vb < 0xFFu) ffBodyState.canTpmsBattMv[w] = (uint16_t)(1500u + (uint16_t)vb * 10u);
       portEXIT_CRITICAL(&ffBodyMux);
     }
     return;

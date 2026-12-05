@@ -1,3 +1,12 @@
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-05（amen.9）
+
+- Decode CAN `0x219` as a secondary four-wheel TPMS source (`feifan_body_state.h`): wheel from `d4 & 0x07` with `d0 & 0x03` fallback, pressure `d1 × 25` (kPa×10), temperature `d2 − 40`, sensor battery `1500 + d3 × 10` mV, accepted on anything except `PARTY`; add `canTpmsBattMv[4]` and keep `0x31F` as the primary path.
+- Add "Front Fog Follow Strobe" (`lighting/lighting_runtime.h`, `lighting/lighting_web.h`): mirror the high-beam strobe / hold-strobe / double-burst / horn-flash level onto BODY `0x273` d0 bit3 with 20–40 ms debounce, hand the lamp back to cornering-fog demand on release, persist as `features/lighting_ext` bit6 (`0x40`) and expose `frontFogFollow` in `/api/lighting/stats` + `/api/lighting/update`.
+- Tighten `0x3F5` front-fog state parsing to `d5 bit0-1` only; the former `bit2-3` term produced false "lamp on" reports that suppressed cornering-fog hold-off.
+- Make the BLE TPMS one-shot scan active and 6 s long (`tpms_ble.h`), and report sensor battery mV for CAN-sourced wheels in `tpmsCollectFourWheels()`.
+- Relax BLE TPMS payload parsing (`tpms_pure.h`): minimum 6-byte payload, automatic 2-byte prefix offset for 8+ byte frames, and battery decoded for sleep frames too.
+- Dashboard (`dashboard_source.html` / `index_html.h`): add the 前雾灯跟随爆闪 toggle plus EN labels, hide the passenger seat-memory row (9 → 8 items), rename the CAN TPMS source to `0x219/0x31F`, 6 s scan copy, flex hero battery bar, and skip hidden rows when switching panels.
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-05（amen.8）
 
 - Add read-only BODY/CHASSIS closure, exterior light, steering angle and CAN TPMS decoding (`feifan_body_state.h`), plus extended HV voltage/power/cell-delta/odometer decoding (`feifan_battery.h`).

@@ -60,33 +60,34 @@ static inline bool tpmsParseMfrDataPure(const uint8_t *mfrData, uint16_t len,
   if (mfrData[0] == 0x2Bu && mfrData[1] == 0x02u) {
     const uint8_t *p = mfrData + 2;
     const uint16_t plen = (uint16_t)(len - 2u);
-    if (plen < 3u) return false;
-    const uint8_t status = p[2];
+    if (plen < 6u) return false;
+    // Standard 6-byte payload (8B total: status, kpaAbsL, kpaAbsH, tempRaw, mvL, mvH),
+    // with fallback for 8+ byte payload carrying a 2-byte prefix before status.
+    const uint8_t off = (plen >= 8u && p[0] > 0x0Fu && p[2] <= 0x0Fu) ? 2u : 0u;
+    if ((uint16_t)(plen - off) < 6u) return false;
+    const uint8_t *b = p + off;
+    const uint8_t status = b[0];
     if (status < 0x05u) {
-      // Sleep frame: short beacon (3..16 bytes); ignore stale measurement bytes.
       if (plen > 16u) return false;
       out.protocol = TPMS_PROTO_TESLA_BLE;
       out.awake = false;
       out.status = status;
-      if (plen >= 8u) {
-        const uint16_t mv = tpmsLe16Pure(p + 6);
-        if (mv >= 1500u && mv <= 4300u) {
-          out.hasBattery = true;
-          out.batteryMv = mv;
-          out.batteryPct = tpmsBatteryPctFromMvPure(mv);
-        }
+      const uint16_t mv = tpmsLe16Pure(b + 4);
+      if (mv >= 1500u && mv <= 4300u) {
+        out.hasBattery = true;
+        out.batteryMv = mv;
+        out.batteryPct = tpmsBatteryPctFromMvPure(mv);
       }
       return true;
     }
 
-    if (plen < 8u) return false;
-    const uint16_t mv = tpmsLe16Pure(p + 6);
+    const uint16_t mv = tpmsLe16Pure(b + 4);
     if (mv < 1500u || mv > 4300u) return false; // distinguish TPMS from Tesla cars
-    const int32_t rawKpaAbs = (int32_t)tpmsLe16Pure(p + 3);
+    const int32_t rawKpaAbs = (int32_t)tpmsLe16Pure(b + 1);
     int32_t kpaX10 = (rawKpaAbs - 100) * 10;
     if (kpaX10 < -500 || kpaX10 > 10000) return false;
     if (kpaX10 > -200 && kpaX10 < 0) kpaX10 = 0;
-    const int16_t tempC = (int16_t)p[5] - 50;
+    const int16_t tempC = (int16_t)b[3] - 50;
     if (tempC < -50 || tempC > 125) return false;
 
     out.protocol = TPMS_PROTO_TESLA_BLE;

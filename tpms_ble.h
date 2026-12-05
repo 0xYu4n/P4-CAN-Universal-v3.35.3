@@ -280,10 +280,10 @@ static void tpmsBleTask(void *) {
         tpmsOneShotScanPending = false;
         portEXIT_CRITICAL(&tpmsMux);
         scan->setAdvertisedDeviceCallbacks(&tpmsScanCallbacks, true);
-        scan->setActiveScan(false);
+        scan->setActiveScan(oneShot);
         scan->setInterval(100);
         scan->setWindow(80);
-        scan->start(4, false);
+        scan->start(oneShot ? 6 : 4, false);
         scan->clearResults();
         // Restore S3XY callbacks if S3XY is active
         if (s3xyBluetoothEnabled) {
@@ -329,6 +329,7 @@ static inline void tpmsCollectFourWheels(int32_t outKpaX10[4], int16_t outTempC[
       outKpaX10[w] = (int32_t)body.canTpmsKpa[w];
       outTempC[w] = body.canTpmsTempC[w];
       outProto[w] = TPMS_PROTO_CAN_31F;
+      if (body.canTpmsBattMv[w] > 0u) outBattMv[w] = body.canTpmsBattMv[w];
     }
   }
   portEXIT_CRITICAL(&tpmsMux);
