@@ -1382,8 +1382,11 @@ static void s3xyDiscoveryAdd(const char *address, const char *name, int16_t rssi
   }
 }
 
+static void (*p4TpmsBleAdvHook)(BLEAdvertisedDevice *dev) = nullptr;
+
 class S3xyAdvertisedCallbacks : public BLEAdvertisedDeviceCallbacks {
   void onResult(BLEAdvertisedDevice dev) override {
+    if (p4TpmsBleAdvHook) p4TpmsBleAdvHook(&dev);
     char addr[24] = {};
     snprintf(addr, sizeof(addr), "%s", dev.getAddress().toString().c_str());
     const uint8_t addressType = dev.getAddressType();

@@ -20,6 +20,14 @@ static void httpLightingStats(){
   const bool rearFogLampOn=lightingState.rearFogLampOn&&lightingAgeOkPure(now,lightingState.rearFogLampMs,2000u);
   const bool rearFogTemplateReady=lightingState.vcCtrl.valid;
   const bool highBeamTemplateReady=lightingState.stalk.valid&&lightingAgeOkPure(now,lightingState.stalk.ms,1000u);
+  const bool bodyTemplateReady=lightingState.body.valid&&lightingAgeOkPure(now,lightingState.body.ms,3000u);
+  const bool stalklessGesture=lightingStalklessGesture;
+  const uint8_t doubleFlashCount=lightingDoubleFlashCount;
+  const bool lowBeamFollow=lightingLowBeamFollowStrobe;
+  const bool corneringFog=lightingCorneringFog;
+  const bool extLatched=lightingState.ext.latchedHighBeam;
+  const bool extHoldStrobe=lightingState.ext.holdStrobeActive;
+  const bool corneringActive=lightingState.cornering.active;
   const uint32_t ok=lightingTxOk,fail=lightingTxFail;
   portEXIT_CRITICAL(&lightingSettingsMux);
   String json;JsonWriterArduino jw(json);jw.boolean("ok",true);jw.boolean("apForcedHighBeam",permission);
@@ -36,6 +44,14 @@ static void httpLightingStats(){
   jw.boolean("rearFogLampOn",rearFogLampOn);
   jw.boolean("rearFogTemplateReady",rearFogTemplateReady);
   jw.boolean("highBeamTemplateReady",highBeamTemplateReady);
+  jw.boolean("bodyTemplateReady",bodyTemplateReady);
+  jw.boolean("stalklessGesture",stalklessGesture);
+  jw.u32("doubleFlashCount",doubleFlashCount);
+  jw.boolean("lowBeamFollow",lowBeamFollow);
+  jw.boolean("corneringFog",corneringFog);
+  jw.boolean("extLatched",extLatched);
+  jw.boolean("extHoldStrobe",extHoldStrobe);
+  jw.boolean("corneringActive",corneringActive);
   jw.u32("txOk",ok);jw.u32("txFail",fail);
   jw.finish();server.send(200,"application/json",json);
 }
@@ -47,6 +63,10 @@ static void httpLightingUpdate(){
   uint8_t pilotMode=lightingPilotMode;
   bool reverseRearFog=lightingReverseRearFog;
   bool hornFlash=lightingHornFlash;
+  bool stalklessGesture=lightingStalklessGesture;
+  uint8_t doubleFlashCount=lightingDoubleFlashCount;
+  bool lowBeamFollow=lightingLowBeamFollowStrobe;
+  bool corneringFog=lightingCorneringFog;
   portEXIT_CRITICAL(&lightingSettingsMux);
   const bool hasAp=server.hasArg("apForcedHighBeam");
   const bool hasBrake=server.hasArg("dynamicBrakeMode");
@@ -56,7 +76,12 @@ static void httpLightingUpdate(){
   const bool hasRevFog=server.hasArg("reverseRearFog");
   const bool hasHornFlash=server.hasArg("hornFlash");
   const bool hasBurst=server.hasArg("rearFogBurst");
-  if(!hasAp&&!hasBrake&&!hasStrobeGesture&&!hasStrobeActive&&!hasPilotMode&&!hasRevFog&&!hasHornFlash&&!hasBurst){
+  const bool hasStalklessGesture=server.hasArg("stalklessGesture");
+  const bool hasDoubleFlash=server.hasArg("doubleFlashCount");
+  const bool hasLowBeamFollow=server.hasArg("lowBeamFollow");
+  const bool hasCorneringFog=server.hasArg("corneringFog");
+  if(!hasAp&&!hasBrake&&!hasStrobeGesture&&!hasStrobeActive&&!hasPilotMode&&!hasRevFog&&!hasHornFlash&&!hasBurst&&
+     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasCorneringFog){
     server.send(400,"application/json","{\"error\":\"no-setting\"}");return;
   }
   if(hasAp&&!lightingHttpBool("apForcedHighBeam",permission)){server.send(400,"application/json","{\"error\":\"invalid-permission\"}");return;}
@@ -75,19 +100,28 @@ static void httpLightingUpdate(){
   }
   if(hasRevFog&&!lightingHttpBool("reverseRearFog",reverseRearFog)){server.send(400,"application/json","{\"error\":\"invalid-reverse-rear-fog\"}");return;}
   if(hasHornFlash&&!lightingHttpBool("hornFlash",hornFlash)){server.send(400,"application/json","{\"error\":\"invalid-horn-flash\"}");return;}
+  if(hasStalklessGesture&&!lightingHttpBool("stalklessGesture",stalklessGesture)){server.send(400,"application/json","{\"error\":\"invalid-stalkless-gesture\"}");return;}
+  if(hasDoubleFlash){
+    const String value=server.arg("doubleFlashCount");
+    const uint8_t c=(uint8_t)value.toInt();
+    if(value!="0"&&c!=2u&&c!=3u&&c!=5u&&c!=7u){server.send(400,"application/json","{\"error\":\"invalid-double-flash\"}");return;}
+    doubleFlashCount=c;
+  }
+  if(hasLowBeamFollow&&!lightingHttpBool("lowBeamFollow",lowBeamFollow)){server.send(400,"application/json","{\"error\":\"invalid-low-beam-follow\"}");return;}
+  if(hasCorneringFog&&!lightingHttpBool("corneringFog",corneringFog)){server.send(400,"application/json","{\"error\":\"invalid-cornering-fog\"}");return;}
   bool burstReq=false;
   if(hasBurst&&!lightingHttpBool("rearFogBurst",burstReq)){server.send(400,"application/json","{\"error\":\"invalid-rear-fog-burst\"}");return;}
-  if((hasAp&&permission||hasStrobeGesture&&strobeGesture||hasStrobeActive&&strobeActiveReq)&&activeTurnSignalVariant!=TURN_SIGNAL_STALK){
-    server.send(409,"application/json","{\"error\":\"stalk-required\"}");return;
-  }
-  if((hasStrobeGesture||hasStrobeActive||hasPilotMode||hasRevFog||hasHornFlash||hasBurst)&&!P4_LIGHTING_BODY_TX_SUPPORTED()){
+  if((hasAp&&permission&&!P4_LIGHTING_BODY_TX_SUPPORTED())||((hasStrobeGesture||hasStrobeActive||hasPilotMode||hasRevFog||hasHornFlash||hasBurst||hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasCorneringFog)&&!P4_LIGHTING_BODY_TX_SUPPORTED())){
     server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;
   }
   if(hasAp||hasBrake||hasStrobeGesture||hasPilotMode||hasRevFog||hasHornFlash){
     if(!lightingSettingsSaveAll(permission,mode,strobeGesture,pilotMode,reverseRearFog,hornFlash)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}
   }
+  if(hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasCorneringFog){
+    if(!lightingExtSettingsSave(stalklessGesture,doubleFlashCount,lowBeamFollow,corneringFog)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}
+  }
   if(hasStrobeActive&&!lightingSetStrobeActive(strobeActiveReq)){
-    server.send(409,"application/json","{\"error\":\"stalk-required\"}");return;
+    server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;
   }
   if(hasBurst&&burstReq&&!lightingTriggerRearFogBurst()){
     server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;

@@ -4397,7 +4397,7 @@ static bool resetFirmwareSettingsPreserveProfileAndBle() {
   // old migrations.
   static const char *const clearNamespaces[] = {
     "nag", "summon", "lab3f8", "ulc", "alc293lab", "countrylab", "r79lab", "r79", "lanegraph",
-    "researchcap", "features", "labv3fd", "preheat"
+    "researchcap", "features", "labv3fd", "preheat", "seatmem", "tpms"
   };
   bool ok = true;
   for (const char *ns : clearNamespaces) {
@@ -6322,7 +6322,58 @@ static String homeFastSnapshotToJson() {
       jw.boolean("packValid", ps.packSeen);
       jw.fixed("packTempC", ps.packAvgCx10, 1);
     }
+    jw.boolean("hvValid", batt.hvValid);
+    jw.fixed("packVolts", (int32_t)batt.packVoltsX100, 2);
+    jw.fixed("packCurrA", (int32_t)batt.packCurrAx10, 1);
+    jw.fixed("packPowerKw", (int32_t)batt.packPowerKwX10, 1);
+    jw.u32("chgMinRem", batt.chgMinRem);
+    jw.boolean("cellValid", batt.cellValid);
+    jw.u32("cellMaxMv", batt.cellMaxMv);
+    jw.u32("cellMinMv", batt.cellMinMv);
+    jw.boolean("odoValid", batt.odoValid);
+    jw.fixed("odometerKm", (int32_t)batt.odometerKmX10, 1);
     jw.endObject();
+  }
+  {
+    const FeifanBodySnapshot fb = feifanBodySnapshot();
+    jw.beginObject("body");
+    jw.boolean("valid102", fb.valid102);
+    jw.boolean("valid103", fb.valid103);
+    jw.boolean("valid2E1", fb.valid2E1);
+    jw.boolean("valid25D", fb.valid25D);
+    jw.boolean("valid3F5", fb.valid3F5);
+    jw.boolean("valid129", fb.valid129);
+    jw.boolean("fl", fb.flOpen);
+    jw.boolean("fr", fb.frOpen);
+    jw.boolean("rl", fb.rlOpen);
+    jw.boolean("rr", fb.rrOpen);
+    jw.boolean("frunk", fb.frunkOpen);
+    jw.boolean("trunk", fb.trunkOpen);
+    jw.boolean("chargePort", fb.chargePortOpen);
+    jw.boolean("mirrorsFolded", fb.mirrorsFolded);
+    jw.boolean("lowBeam", fb.lowBeamOn);
+    jw.boolean("highBeam", fb.highBeamOn);
+    jw.boolean("frontFog", fb.frontFogOn);
+    jw.boolean("hazard", fb.hazardOn);
+    jw.boolean("turnLeft", fb.turnLeftOn);
+    jw.boolean("turnRight", fb.turnRightOn);
+    jw.fixed("steeringDeg", (int32_t)fb.steeringDeciDeg, 1);
+    jw.endObject();
+  }
+  {
+    int32_t kpaX10[4]; int16_t tc[4]; bool val[4]; uint8_t proto[4]; uint16_t bmv[4];
+    tpmsCollectFourWheels(kpaX10, tc, val, proto, bmv);
+    String tpmsArr = "[";
+    for (uint8_t w = 0; w < 4u; ++w) {
+      if (w) tpmsArr += ',';
+      tpmsArr += "{\"valid\":"; tpmsArr += val[w] ? "true" : "false";
+      tpmsArr += ",\"kpaX10\":"; tpmsArr += (long)kpaX10[w];
+      tpmsArr += ",\"tempC\":"; tpmsArr += (long)tc[w];
+      tpmsArr += ",\"proto\":"; tpmsArr += (unsigned long)proto[w];
+      tpmsArr += '}';
+    }
+    tpmsArr += ']';
+    jw.raw("tpms", tpmsArr);
   }
   jw.finish();
   return j;
@@ -7049,6 +7100,12 @@ static void webTask(void *arg) {
   if (!vehicleProfileSetupMode && !vehicleProfileNvsError) {
     server.on("/api/lighting/stats",HTTP_GET,httpLightingStats);
     server.on("/api/lighting/update",HTTP_POST,httpLightingUpdate);
+    server.on("/api/seat/stats", HTTP_GET, httpSeatMemoryStats);
+    server.on("/api/seat/config", HTTP_POST, httpSeatMemoryConfig);
+    server.on("/api/seat/action", HTTP_POST, httpSeatMemoryAction);
+    server.on("/api/tpms/stats", HTTP_GET, httpTpmsStats);
+    server.on("/api/tpms/config", HTTP_POST, httpTpmsConfig);
+    server.on("/api/tpms/action", HTTP_POST, httpTpmsAction);
     server.on("/api/service-mode/stats",HTTP_GET,httpServiceSettingsStats);
     server.on("/api/service-mode/enter",HTTP_POST,httpServiceSettingsEnter);
     server.on("/api/service-mode/restore",HTTP_POST,httpServiceSettingsRestore);

@@ -6,6 +6,7 @@
 #include "lighting/lighting_runtime.h"
 #include "feifan_super3can.h"
 #include "feifan_eap_norestart.h"
+#include "tpms_ble.h"
 
 // ═══════════════════════════════════════════════════════════════
 // 更多功能（More features）后端 —— /api/feifan/*
@@ -659,9 +660,80 @@ static void httpFeifanAction() {
 }
 
 static void httpFeifanGauge() {
-  server.send(503, "application/json",
-              "{\"ok\":false,\"pending\":true,\"reason\":\"gauge-decode-pending\","
-              "\"note\":\"0xB0/0x5D9 payload decode is not implemented in 3.29.3\"}");
+  const uint32_t now = (uint32_t)millis();
+  const FeifanBodySnapshot b = feifanBodySnapshot();
+  const FeifanBatterySnapshot bat = feifanBatterySnapshot();
+  int32_t tKpaX10[4]; int16_t tTempC[4]; bool tVal[4]; uint8_t tProto[4]; uint16_t tBatt[4];
+  tpmsCollectFourWheels(tKpaX10, tTempC, tVal, tProto, tBatt);
+  PreheatRuntimeSnapshot ps = {};
+  preheatRuntimeSnapshot(now, ps);
+
+  String j;
+  j.reserve(900);
+  JsonWriterArduino jw(j);
+  jw.boolean("ok", true);
+  jw.boolean("bodyReady", b.valid102 || b.valid103 || b.valid2E1 || b.valid25D || b.valid3F5);
+  jw.beginObject("doors");
+  jw.boolean("fl", b.flOpen);
+  jw.boolean("fr", b.frOpen);
+  jw.boolean("rl", b.rlOpen);
+  jw.boolean("rr", b.rrOpen);
+  jw.boolean("frunk", b.frunkOpen);
+  jw.boolean("trunk", b.trunkOpen);
+  jw.boolean("chargePort", b.chargePortOpen);
+  jw.boolean("mirrorsFolded", b.mirrorsFolded);
+  jw.endObject();
+
+  jw.beginObject("lights");
+  jw.boolean("valid", b.valid3F5);
+  jw.boolean("lowBeam", b.lowBeamOn);
+  jw.boolean("highBeam", b.highBeamOn);
+  jw.boolean("frontFog", b.frontFogOn);
+  jw.boolean("hazard", b.hazardOn);
+  jw.boolean("turnL", b.turnLeftOn);
+  jw.boolean("turnR", b.turnRightOn);
+  jw.boolean("steerValid", b.valid129);
+  jw.fixed("steerDeg", b.steeringDeciDeg, 1);
+  jw.endObject();
+
+  jw.beginObject("bms");
+  jw.boolean("socValid", bat.socValid);
+  jw.fixed("socPct", (int32_t)bat.socTenths, 1);
+  jw.boolean("rangeValid", bat.rangeValid);
+  jw.u32("rangeKm", bat.rangeKm);
+  jw.boolean("packTempValid", ps.packSeen);
+  jw.fixed("packTempC", ps.packAvgCx10, 1);
+  jw.boolean("hvValid", bat.hvValid);
+  jw.fixed("packVolts", (int32_t)bat.packVoltsX100, 2);
+  jw.fixed("packCurrA", (int32_t)bat.packCurrAx10, 1);
+  jw.fixed("packPowerKw", (int32_t)bat.packPowerKwX10, 1);
+  jw.u32("chgMinRem", bat.chgMinRem);
+  jw.boolean("cellValid", bat.cellValid);
+  jw.u32("cellMaxMv", bat.cellMaxMv);
+  jw.u32("cellMinMv", bat.cellMinMv);
+  jw.u32("cellDeltaMv", (bat.cellMaxMv >= bat.cellMinMv) ? (uint32_t)(bat.cellMaxMv - bat.cellMinMv) : 0u);
+  jw.boolean("odoValid", bat.odoValid);
+  jw.fixed("odometerKm", (int32_t)bat.odometerKmX10, 1);
+  jw.endObject();
+
+  jw.boolean("tpmsBleEnabled", tpmsBleEnabled);
+  jw.finish();
+  // 追加 tpms 数组（避免在 JsonWriter 中手动拼嵌套对象阵列的复杂性）
+  String out = j.substring(0, j.length() - 1);
+  out += ",\"tpms\":[";
+  for (uint8_t w = 0; w < 4u; ++w) {
+    if (w) out += ',';
+    out += "{\"valid\":"; out += tVal[w] ? "true" : "false";
+    out += ",\"kpa\":"; out += String((float)tKpaX10[w] / 10.0f, 1);
+    out += ",\"bar\":"; out += String((float)tKpaX10[w] / 1000.0f, 2);
+    out += ",\"tempC\":"; out += String((int)tTempC[w]);
+    out += ",\"proto\":"; out += String((unsigned)tProto[w]);
+    out += ",\"battMv\":"; out += String((unsigned)tBatt[w]);
+    out += '}';
+  }
+  out += "]}";
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", out);
 }
 
 // 模块 256B 配置块 / gauge 快照目前没有 BLE 抓包来源，只回空 + pending；

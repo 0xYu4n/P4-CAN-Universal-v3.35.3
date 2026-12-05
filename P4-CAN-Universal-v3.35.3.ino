@@ -80,6 +80,7 @@
 #include "text_format_arduino.h"
 #include "json_writer_arduino.h"
 #include "feifan_battery.h"   // BMS 只读解析（首页电池卡数据源）
+#include "feifan_body_state.h" // 车身门盖/转向角/CAN胎压只读解析
 
 #define FW_VERSION "v3.35.3"
 
@@ -95,6 +96,7 @@
 #include "vehicle_logic.h"
 #include "automatic_shift/gear_shift_runtime.h"
 #include "lighting/lighting_runtime.h"
+#include "seat_memory.h"
 #include "continuous_ap_runtime.h"
 #include "preheat_runtime.h"
 #include "link_watch.h"   // 链路心跳看门狗：0x353/0x3F8/0x3FD/0x399 掉线检测（/api/diag/link-watch）
@@ -233,6 +235,8 @@ void setup() {
   feifanEapNrLoad();
   serviceSettingsLoad();
   lightingSettingsLoad();
+  seatMemoryLoad();
+  tpmsLoadConfig();
   continuousApControlLoad();
   nagCfgLoad();
   summonCfgLoad();
@@ -307,6 +311,7 @@ void setup() {
   if (!recoveryStartCanTasks()) restartP4CanSafely();
   if(xTaskCreatePinnedToCore(gearShiftTask,"autoShift",12288,nullptr,2,nullptr,0)!=pdPASS)restartP4CanSafely();
   if(xTaskCreatePinnedToCore(lightingTask,"lighting",6144,nullptr,1,nullptr,0)!=pdPASS)restartP4CanSafely();
+  if(xTaskCreatePinnedToCore(seatMemoryTask,"seatMem",4096,nullptr,1,nullptr,0)!=pdPASS)restartP4CanSafely();
   bootCaptureMarkOnce(&bootCapCanTasksStartedMs);
 
   BaseType_t retSup = xTaskCreatePinnedToCore(canSupervisorTask, "canSup", 6144, nullptr, 3, &canSupervisorHandle, 0);
@@ -338,6 +343,7 @@ void setup() {
     s3xyTaskHandle = nullptr;
     P4CAN_SERIAL_PRINTLN("S3XY: OFF · BLE task not started");
   }
+  xTaskCreatePinnedToCore(tpmsBleTask, "tpmsBle", 6144, nullptr, 1, nullptr, 0);
 
   P4CAN_SERIAL_PRINTLN("BOOT OK");
   canUsbStartTask();

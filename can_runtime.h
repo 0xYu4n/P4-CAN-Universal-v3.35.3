@@ -379,7 +379,9 @@ static void p4CanDrainExtra() {
     linkWatchObserve((uint16_t)(frame.can_id & 0x7FFUL), (uint32_t)millis());
     const uint32_t fsdEpoch=canTxEpochSnapshot(), fsdMs=(uint32_t)millis();
     feifanBatteryObserve(2, (uint16_t)(frame.can_id & 0x7FFUL), frame.can_dlc, frame.data, fsdMs);
+    feifanBodyObserve(activeProfileIsYl() ? P4_BODY : frame.bus, (uint16_t)(frame.can_id & 0x7FFUL), frame.can_dlc, frame.data, fsdMs);
     lightingObserve(frame.bus,(uint16_t)(frame.can_id&0x1fffffffUL),frame.can_dlc,frame.data,fsdEpoch,fsdMs);
+    if (activeProfileIsYl()) seatMemoryObserve(P4_BODY, frame.can_id & 0x7FFu, frame.can_dlc, frame.data, fsdMs);
     feifanServiceObserve(frame.can_id&0x1fffffffUL,frame.data,frame.can_dlc);
     fsdSettingsObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
     fsdSettingsExtra(frame,fsdEpoch,fsdMs);
@@ -522,6 +524,7 @@ static void canTaskNativeA(void* arg) {
         linkWatchObserve((uint16_t)(rxf.can_id & 0x7FFUL), frameNow);
       if((rxf.can_id&0xc0000000UL)==0){
         feifanBatteryObserve(0, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
+        feifanBodyObserve(activeCanAIsBody() ? P4_BODY : (uint8_t)rxf.bus, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
         lightingObserve(rxf.bus,(uint16_t)(rxf.can_id&0x1fffffffUL),rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
         feifanServiceObserve(rxf.can_id&0x1fffffffUL,rxf.data,rxf.can_dlc);
         fsdSettingsObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
@@ -574,6 +577,7 @@ static void canTaskNativeA(void* arg) {
         }
         if (partyId == DOOR_SWITCH_ID && rxf.can_dlc >= 4)
           handle102LaneChangeCancel(rxf.data, rxf.can_dlc);
+        seatMemoryObserve(P4_BODY, partyId, rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
       }
       }
       canTaskDiagnosticsEnterStagePure(canTaskNativeADiagnostics,
@@ -731,6 +735,7 @@ static void canTaskTwai(void* arg) {
       }
       if(!f.extd && !f.rtr) lightingObserve(p4CanBusB(),(uint16_t)f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       if(!f.extd && !f.rtr) feifanBatteryObserve(1,(uint16_t)f.identifier,f.data_length_code,f.data,stockRxMs);
+      if(!f.extd && !f.rtr) feifanBodyObserve(p4CanBusB(),(uint16_t)f.identifier,f.data_length_code,f.data,stockRxMs);
       if(!f.extd && !f.rtr) feifanS3Observe((uint16_t)f.identifier,f.data,f.data_length_code);
       if(!f.extd && !f.rtr) chinaRestoreEcho(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       if(!f.extd && !f.rtr) fsdSettingsObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);

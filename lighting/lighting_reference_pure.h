@@ -720,6 +720,7 @@ static constexpr uint8_t LIGHTING_273_D2 = 2u;
 // stock 0x273 frame carries d0 = 0x81 and never asks for a light switch change,
 // so the burst now edits byte2 only and passes byte0 through untouched.
 static constexpr uint8_t LIGHTING_273_D0 = 0u;
+static constexpr uint8_t LIGHTING_273_FRONT_FOG_MASK = 0x08u; // d0 bit3 UI_frontFogSwitch
 
 // 0x339 VCSEC_authentication: byte5 bit7 is the service-mode request.
 // TODO(verify): the task document described a constructed frame (d5 = 0x80 and
@@ -1848,3 +1849,218 @@ static inline bool lightingHornFlashStepPure(LightingHornFlashPure &s, bool enab
   }
   return s.pull;
 }
+
+// ---------------------------------------------------------------------------
+// 无拨杆/通用远光扩展手势：
+//   1) 单次长按 (>=1500 ms)：切换「强制远光锁存」
+//   2) 二段长按 (短按释放后 <=1500 ms 内再次按住 >=500 ms)：按住持续爆闪，松开即停
+//   3) 双拉/双按 (两次按下间隔 <=1200 ms)：触发固定次数远光爆闪 (2/3/5/7 次)
+//   4) 近光跟随爆闪 (0x3E9 d0[1:0] / 0x3C2 d6 bit4) & 转向辅助照明 (0x273 d0 bit3)
+// ---------------------------------------------------------------------------
+
+static constexpr uint8_t LIGHTING_3C2_HIGH_BEAM_MASK_SHIFT = 6u;
+static constexpr uint8_t LIGHTING_3C2_HIGH_BEAM_BTN_ON = 2u; // d5[7:6] = 0b10
+static constexpr uint32_t LIGHTING_HB_HOLD_STROBE_MS = 500u;
+static constexpr uint32_t LIGHTING_HB_HOLD_LATCH_MS = 1500u;
+static constexpr uint32_t LIGHTING_HB_DOUBLE_GAP_MS = 1200u;
+static constexpr uint32_t LIGHTING_HB_SECOND_ARM_MS = 1500u;
+static constexpr uint32_t LIGHTING_HB_FIXED_HALF_MS = 70u;
+
+static inline bool lightingVcleftHighBeamBtnPure(const uint8_t data[8], uint8_t dlc,
+                                                 bool &validMux1) {
+  validMux1 = (data != nullptr && dlc == 8u &&
+               (uint8_t)(data[LIGHTING_3C2_MUX_BYTE] & 0x03u) == LIGHTING_3C2_MUX1);
+  if (!validMux1) return false;
+  return ((data[LIGHTING_3C2_D5] >> LIGHTING_3C2_HIGH_BEAM_MASK_SHIFT) & 0x03u) ==
+         LIGHTING_3C2_HIGH_BEAM_BTN_ON;
+}
+
+static inline uint8_t lightingDoubleFlashSanitizePure(uint8_t count) {
+  return (count == 2u || count == 3u || count == 5u || count == 7u) ? count : 0u;
+}
+
+struct LightingExtGesturePure {
+  bool prevPressed;
+  bool pressed;
+  uint32_t pressStartMs;
+  uint32_t lastShortReleaseMs;
+  uint32_t lastPressEdgeMs;
+  bool shortTapPending;
+  bool latchUsedThisHold;
+  bool holdStrobeActive;
+  bool holdStrobePull;
+  uint32_t holdStrobeEdgeMs;
+  bool latchedHighBeam;
+  uint8_t doubleBurstEdgesLeft;
+  bool doubleBurstPull;
+  uint32_t doubleBurstEdgeMs;
+  bool releaseNeeded;
+};
+
+static inline void lightingExtGestureResetPure(LightingExtGesturePure &s) {
+  s = LightingExtGesturePure{};
+}
+
+static inline void lightingExtGestureFeedPure(LightingExtGesturePure &s,
+                                             bool gestureEnable,
+                                             uint8_t doubleFlashCount,
+                                             bool pressedNow,
+                                             uint32_t nowMs) {
+  const uint32_t stamp = nowMs ? nowMs : 1u;
+  const bool rising = pressedNow && !s.prevPressed;
+  const bool falling = !pressedNow && s.prevPressed;
+  s.pressed = pressedNow;
+  s.prevPressed = pressedNow;
+
+  if (!gestureEnable && doubleFlashCount == 0u) {
+    if (s.holdStrobeActive || s.latchedHighBeam || s.doubleBurstEdgesLeft > 0u) {
+      s.releaseNeeded = true;
+    }
+    s.holdStrobeActive = false;
+    s.latchedHighBeam = false;
+    s.doubleBurstEdgesLeft = 0u;
+    s.shortTapPending = false;
+    return;
+  }
+
+  if (rising) {
+    s.pressStartMs = stamp;
+    s.latchUsedThisHold = false;
+    // 二段长按准备：上一次短按刚释放且未超时
+    const bool secondWindow =
+        gestureEnable && s.shortTapPending && s.lastShortReleaseMs != 0u &&
+        (uint32_t)(stamp - s.lastShortReleaseMs) <= LIGHTING_HB_SECOND_ARM_MS;
+    if (!secondWindow) s.shortTapPending = false;
+
+    // 双拉/双按固定次数闪烁
+    const uint8_t cnt = lightingDoubleFlashSanitizePure(doubleFlashCount);
+    if (cnt > 0u && s.lastPressEdgeMs != 0u &&
+        (uint32_t)(stamp - s.lastPressEdgeMs) <= LIGHTING_HB_DOUBLE_GAP_MS &&
+        !s.holdStrobeActive && !s.latchedHighBeam) {
+      s.doubleBurstEdgesLeft = (uint8_t)(cnt * 2u - 1u);
+      s.doubleBurstPull = true;
+      s.doubleBurstEdgeMs = stamp;
+      s.lastPressEdgeMs = 0u;
+      s.shortTapPending = false;
+    } else {
+      s.lastPressEdgeMs = stamp;
+    }
+  }
+
+  if (falling) {
+    const uint32_t heldMs = s.pressStartMs ? (uint32_t)(stamp - s.pressStartMs) : 0u;
+    if (s.holdStrobeActive) {
+      s.holdStrobeActive = false;
+      s.holdStrobePull = false;
+      s.shortTapPending = false;
+      s.releaseNeeded = true;
+    } else if (gestureEnable && !s.latchUsedThisHold && heldMs < LIGHTING_HB_HOLD_STROBE_MS) {
+      // 若处于锁存状态且短按一次，立即取消锁存；否则记为一段短按，等待二段长按
+      if (s.latchedHighBeam) {
+        s.latchedHighBeam = false;
+        s.releaseNeeded = true;
+        s.shortTapPending = false;
+      } else {
+        s.shortTapPending = true;
+        s.lastShortReleaseMs = stamp;
+      }
+    }
+    s.pressStartMs = 0u;
+  }
+}
+
+static inline void lightingExtGestureStepPure(LightingExtGesturePure &s,
+                                             bool gestureEnable,
+                                             uint32_t nowMs) {
+  const uint32_t stamp = nowMs ? nowMs : 1u;
+  if (s.pressed && s.pressStartMs != 0u && gestureEnable) {
+    const uint32_t heldMs = (uint32_t)(stamp - s.pressStartMs);
+    // 二段长按 >= 500 ms -> 按住持续爆闪
+    if (s.shortTapPending && heldMs >= LIGHTING_HB_HOLD_STROBE_MS && !s.holdStrobeActive) {
+      s.holdStrobeActive = true;
+      s.holdStrobePull = true;
+      s.holdStrobeEdgeMs = stamp;
+      s.doubleBurstEdgesLeft = 0u;
+      s.shortTapPending = false;
+    } else if (!s.holdStrobeActive && !s.latchUsedThisHold && heldMs >= LIGHTING_HB_HOLD_LATCH_MS) {
+      // 单次长按 >= 1500 ms -> 切换强制远光锁存
+      s.latchUsedThisHold = true;
+      s.latchedHighBeam = !s.latchedHighBeam;
+      s.shortTapPending = false;
+      if (!s.latchedHighBeam) s.releaseNeeded = true;
+    }
+  }
+
+  if (s.holdStrobeActive) {
+    if (!s.pressed || !gestureEnable) {
+      s.holdStrobeActive = false;
+      s.holdStrobePull = false;
+      s.releaseNeeded = true;
+    } else if ((uint32_t)(stamp - s.holdStrobeEdgeMs) >= LIGHTING_HB_FIXED_HALF_MS) {
+      s.holdStrobeEdgeMs = stamp;
+      s.holdStrobePull = !s.holdStrobePull;
+    }
+  }
+
+  if (s.doubleBurstEdgesLeft > 0u &&
+      (uint32_t)(stamp - s.doubleBurstEdgeMs) >= LIGHTING_HB_FIXED_HALF_MS) {
+    s.doubleBurstEdgeMs = stamp;
+    s.doubleBurstEdgesLeft--;
+    s.doubleBurstPull = !s.doubleBurstPull;
+    if (s.doubleBurstEdgesLeft == 0u) {
+      s.doubleBurstPull = false;
+      s.releaseNeeded = true;
+    }
+  }
+}
+
+// Steering + indicator cornering fog gate (Model3CAN 0x129 + turn signals).
+struct LightingCorneringPure {
+  bool active;
+  bool weAsserted;
+  bool levelHold;
+  uint8_t holdOffLeft;
+  uint8_t turnOffTries;
+  uint32_t lastUiZeroMs;
+  bool lampOn;
+  uint32_t lampMs;
+};
+
+static inline void lightingCorneringResetPure(LightingCorneringPure &s) {
+  s = LightingCorneringPure{};
+}
+
+static inline bool lightingCorneringWantPure(LightingCorneringPure &s, bool enabled,
+                                             bool turnActive, int16_t steerDeciDeg,
+                                             bool steerValid, bool gearDriving,
+                                             int32_t speedKphX100) {
+  if (!enabled || !gearDriving || speedKphX100 > 4500) {
+    s.active = false;
+    return false;
+  }
+  const int16_t absDeg = steerDeciDeg < 0 ? (int16_t)-steerDeciDeg : steerDeciDeg;
+  if (turnActive || (steerValid && absDeg >= 350)) {
+    s.active = true;
+  } else if (s.active) {
+    if (!turnActive && (!steerValid || absDeg <= 200)) {
+      s.active = false;
+    }
+  }
+  return s.active;
+}
+
+static inline void lightingApplyLowBeamPure(uint8_t data[8], bool on) {
+  if (data == nullptr) return;
+  data[LIGHTING_3E9_D0] = (uint8_t)((data[LIGHTING_3E9_D0] & 0xFCu) | (on ? 0x01u : 0x00u));
+}
+
+static inline void lightingApplyStrobeDecision3E9Pure(uint8_t data[8], bool lit,
+                                                     bool lowBeamFollow) {
+  if (data == nullptr) return;
+  // d1[4:3] = 2 (ON) / 1 (OFF); d3 bit0 = 0 (clear ahlbOverride)
+  data[LIGHTING_3E9_D1] = (uint8_t)((data[LIGHTING_3E9_D1] & (uint8_t)~LIGHTING_3E9_HIGH_BEAM_CLEAR) |
+                                    (lit ? LIGHTING_3E9_HIGH_BEAM_SET : 0x08u));
+  data[LIGHTING_3E9_D3] = (uint8_t)(data[LIGHTING_3E9_D3] & (uint8_t)~LIGHTING_3E9_AHLB_OVERRIDE_MASK);
+  if (lowBeamFollow) lightingApplyLowBeamPure(data, lit);
+}
+

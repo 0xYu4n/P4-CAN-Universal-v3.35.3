@@ -7,7 +7,7 @@ A customized fork of **P4-CAN Universal v3.35.3** by [@06066060606060](https://g
 The dashboard is a single-page web app embedded in the firmware (gzip-compressed into flash). Open it from a phone connected to the board's access point.
 
 - Upstream: [06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock) (GPL-3.0)
-- Releases (latest tag `v3.35.3-amen.7`): `P4-CAN-Universal-v3.35.3.ino.bin` for OTA, `P4-CAN-Universal-v3.35.3.ino.merged.bin` (32 MB, full flash image, flash at `0x0`) for USB/esptool
+- Releases (latest tag `v3.35.3-amen.8`): `P4-CAN-Universal-v3.35.3.ino.bin` for OTA, `P4-CAN-Universal-v3.35.3.ino.merged.bin` (32 MB, full flash image, flash at `0x0`) for USB/esptool
 
 ---
 
@@ -68,6 +68,12 @@ The STA used to call `WiFi.begin()` every 15 s after a disconnect, and each call
 - **Parked, settle elapsed: one attempt every 5 min** (`P4_UP_PARK_RETRY_MS`). The manual connect/scan button (`POST /api/wifi/uplink`, `/api/wifi/uplink/scan`) bypasses all of these gates.
 - `/api/wifi/uplink` reports `failStreak / retryMs / parked`.
 
+**Vehicle Telemetry, BLE TPMS & Passenger Seat Memory (`v3.35.3-amen.8`)**
+
+- Added read-only body/lighting/steering decoding (`feifan_body_state.h`), extended BMS telemetry (`feifan_battery.h`), passive + parked GATT BLE TPMS scanning with CAN fallback (`tpms_ble.h`, `tpms_pure.h`), and passenger seat memory (`seat_memory.h`, `seat_memory_pure.h`).
+- Rebuilt the home hero card (`#carHero`) with real top-down Tesla vehicle views, live door/lid/light/mirror/steering/TPMS corner readouts, factory wheel & recommended cold tire-pressure selector, integrated HV battery stats, single-row 4-chip header (`BT` / `Mirrors` / `Steer` / `SOC · Range`), and symmetrical 2-column `CAN` / `R79 Injection` status bar.
+- Reorganized home quick switches (5 toggles: Auto Blinker, TLSSC, Nag Suppression, Driver Monitor, ISA Suppression) and moved Off-Highway ALC to Settings; unified Settings Language selector into the matching translucent `.setMenuPop` dropdown; added instant EN/ZH switching across the UI.
+
 **Dashboard & Lighting UI**
 
 - Settings became an iOS-style list: 30 px rounded coloured icon, title, runtime subtitle, chevron, whole row tappable, one card per group (replacing the 4-column grid).
@@ -107,7 +113,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=32M
 
 > Do not use `--output-dir` pointed at an old directory: it will not overwrite the previous artefacts and it is easy to flash the wrong build. Always check the timestamp of `build/*.ino.bin` afterwards.
 
-A full build takes 20–30 minutes. Current release (`v3.35.3-amen.7`): sketch 1,816,434 B (38 %), app image 1,817,136 B, merged 32 MB image 33,554,432 B.
+A full build takes 20–30 minutes. Current release (`v3.35.3-amen.8`): sketch 1,923,462 B (40 %), app image 1,924,176 B.
 
 ## Flash
 
@@ -147,7 +153,7 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 面板是内嵌在固件里的单页 Web 应用（gzip 后写入 flash），纯中文界面，手机连上板子热点即可打开。
 
 - 上游主项目：[06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock)（GPL-3.0）
-- 发布包（最新标签 `v3.35.3-amen.7`）：`P4-CAN-Universal-v3.35.3.ino.bin` 用于 OTA；`P4-CAN-Universal-v3.35.3.ino.merged.bin`（32 MB 整片镜像，从 `0x0` 写入）用于 USB 刷写
+- 发布包（最新标签 `v3.35.3-amen.8`）：`P4-CAN-Universal-v3.35.3.ino.bin` 用于 OTA；`P4-CAN-Universal-v3.35.3.ino.merged.bin`（32 MB 整片镜像，从 `0x0` 写入）用于 USB 刷写
 
 ## 上游项目与致谢
 
@@ -204,6 +210,12 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 - **驻车且静默期过后：每 5 分钟试一次**（`P4_UP_PARK_RETRY_MS`）。手动「连接/扫描」按钮（`POST /api/wifi/uplink`、`/api/wifi/uplink/scan`）不受这些门控限制；
 - `/api/wifi/uplink` 新增 `autoRetry / driveBlocked / settleLeftMs / failStreak / retryMs / parked` 字段：`autoRetry=false` 就代表此刻不会有任何扫描。
 
+**实车状态可视化、蓝牙胎压与副驾座椅记忆（`v3.35.3-amen.8`）**
+
+- 新增只读车身门盖/灯光/转角解析（`feifan_body_state.h`）、高压 BMS 扩展遥测（`feifan_battery.h`）、Tesla/Autel BLE 胎压被动扫描与驻车 GATT 读取（`tpms_ble.h` / `tpms_pure.h`），以及副驾座椅记忆（`seat_memory.h` / `seat_memory_pure.h`）。
+- 首页车辆卡片 `#carHero` 升级为实拍俯视车型图：实时联动门盖开合/转向/雾灯/大灯/充电口，支持原厂轮毂与对应冷胎压选择；顶部 4 枚状态胶囊单行自适应平铺（`蓝牙` / `后视镜` / `转角` / `电量·续航`），电池数据下方两栏对称展示 `CAN` 与 `R79 注入`。
+- 重组首页 5 项快捷开关并收拢冗余卡片，设置页「语言」改为与「外观」一致的半透明下拉菜单并支持中/英文实时切换。
+
 **Web 面板与灯光开关**
 
 - 设置页由 4 列宫格改为 iOS 设置风格的小图标列表：30 px 圆角彩色图标 + 标题 + 状态副标题 + 右侧 chevron，整行可点，每组分一张卡。
@@ -241,7 +253,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=32M
 
 > 注意：不要用 `--output-dir` 输出到旧目录，它不会覆盖旧产物，容易把上一版刷进去。编译完核对 `build/*.ino.bin` 的时间戳。
 
-全量编译约 20–30 分钟。当前发布包：Sketch 1,816,434 B，app 镜像 1,817,136 B，整片合并镜像 33,554,432 B。
+全量编译约 20–30 分钟。当前发布包（`v3.35.3-amen.8`）：Sketch 1,923,462 B，app 镜像 1,924,176 B。
 
 ## 刷写
 

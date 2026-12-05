@@ -1,3 +1,9 @@
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-05（amen.8）
+
+- Add read-only BODY/CHASSIS closure, exterior light, steering angle and CAN TPMS decoding (`feifan_body_state.h`), plus extended HV voltage/power/cell-delta/odometer decoding (`feifan_battery.h`).
+- Add Tesla OEM / Autel passive BLE TPMS scanning and parked GATT polling with CAN `0x31F` fallback (`tpms_ble.h`, `tpms_pure.h`) and passenger seat memory automation (`seat_memory.h`, `seat_memory_pure.h`), along with host unit tests (`tests/test_extensions_pure.cpp`, `tests/test_seat_memory.cpp`).
+- Upgrade the home hero card (`dashboard_source.html` / `index_html.h`) to real top-down Tesla renders with factory wheel & recommended cold tire-pressure selection, single-row 4-chip bar (`BT` / `Mirrors` / `Steer` / `SOC · Range`), symmetrical 2-column `CAN` / `R79` footer, 5 reorganized quick switches, unified translucent language dropdown menu, and live EN/ZH switching.
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-04（amen.7）
 
 - Fix vehicle CAN power-on clock (`vehiclePowerOnS`) resetting across concurrent CAN RX tasks due to unsigned timestamp underflow, and raise `P4_VEHICLE_SLEEP_TIMEOUT_MS` from 10 s to 30 s (`p4_can.h`).
