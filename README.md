@@ -52,29 +52,11 @@ Fix (`feifan_lighting.h`):
 
 Cost: high-beam strobe follows SCCM at ~5 Hz, fog lights follow the head unit at ~1 Hz, high-beam assist at ~10 Hz, dynamic brake light latency ≤ 100 ms.
 
-**Global master kill switch (Experimental page)**
+**Vehicle Telemetry & BLE TPMS (`v3.35.3-amen.8`)**
 
-- Every injected frame leaves through two functions, `p4CanSendFrame()` and `p4CanSendB()` in `p4_can.h`. Both reject after their argument checks when the switch is on, count the rejection in `p4CanTxRejected[bus]`, and report `P4_CAN_DIAG_TX(..., ESP_ERR_INVALID_STATE)`.
-- Persisted in NVS (namespace `master`, key `kill`); boot prints `MASTER KILL is ON (NVS)`.
-- API: `GET/POST /api/features/master` (`?kill=0|1`), deliberately **not** gated by the lab switch.
-- Entry point is the first row of the *Experimental* page only ("全部功能总开关"). Home and Settings pages are unchanged.
-- Semantics: only CAN transmission is blocked; Wi-Fi, the web UI and diagnostics keep working.
-
-**Wi-Fi uplink reconnect backoff**
-
-The STA used to call `WiFi.begin()` every 15 s after a disconnect, and each call triggered a 2–3 s full-channel scan — roughly 15–20% of radio time spent scanning while driving. Now:
-
-- Failure streak `p4UpFailStreak` is still counted, but it no longer drives the retry interval.
-- **Driving (not in P): no scan is ever started.** Each `WiFi.begin()` costs a 2–3 s channel scan, which is useless on the move and drops AP clients.
-- **Just shifted into P: 15 s of radio silence for the STA**, so the hotspot is immediately connectable from a phone.
-- **Parked, settle elapsed: one attempt every 5 min** (`P4_UP_PARK_RETRY_MS`). The manual connect/scan button (`POST /api/wifi/uplink`, `/api/wifi/uplink/scan`) bypasses all of these gates.
-- `/api/wifi/uplink` reports `failStreak / retryMs / parked`.
-
-**Vehicle Telemetry, BLE TPMS & Passenger Seat Memory (`v3.35.3-amen.8`)**
-
-- Added read-only body/lighting/steering decoding (`feifan_body_state.h`), extended BMS telemetry (`feifan_battery.h`), passive + parked GATT BLE TPMS scanning with CAN fallback (`tpms_ble.h`, `tpms_pure.h`), and passenger seat memory (`seat_memory.h`, `seat_memory_pure.h`).
+- Added read-only body/lighting/steering decoding (`feifan_body_state.h`), extended BMS telemetry (`feifan_battery.h`), and passive + parked GATT BLE TPMS scanning with CAN fallback (`tpms_ble.h`, `tpms_pure.h`).
 - Rebuilt the home hero card (`#carHero`) with real top-down Tesla vehicle views, live door/lid/light/mirror/steering/TPMS corner readouts, factory wheel & recommended cold tire-pressure selector, integrated HV battery stats, single-row 4-chip header (`BT` / `Mirrors` / `Steer` / `SOC · Range`), and symmetrical 2-column `CAN` / `R79 Injection` status bar.
-- Reorganized home quick switches (5 toggles: Auto Blinker, TLSSC, Nag Suppression, Driver Monitor, ISA Suppression) and moved Off-Highway ALC to Settings; unified Settings Language selector into the matching translucent `.setMenuPop` dropdown; added instant EN/ZH switching across the UI.
+- Reorganized home quick switches and unified Settings Language selector into the matching translucent `.setMenuPop` dropdown; added instant EN/ZH switching across the UI.
 
 **Dashboard & Lighting UI**
 
@@ -197,29 +179,11 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 
 代价：远光爆闪跟 SCCM 约 5 Hz、雾灯跟车机约 1 Hz、远光补发约 10 Hz、动态刹车灯延迟 ≤ 100 ms。
 
-**全局总开关（实验页）**
+**实车状态可视化与蓝牙胎压（`v3.35.3-amen.8`）**
 
-- 所有注入帧的唯一出口 `p4_can.h` 的 `p4CanSendFrame()` / `p4CanSendB()` 在参数检查后统一拦截，计入 `p4CanTxRejected[bus]`，诊断走 `P4_CAN_DIAG_TX(..., ESP_ERR_INVALID_STATE)`。
-- NVS 持久化：namespace `master`，key `kill`；启动时串口打印 `MASTER KILL is ON (NVS)`。
-- API：`GET/POST /api/features/master`（`?kill=0|1`），**不受 LAB 开关门控**。
-- 入口只放「实验」页卡片首行「全部功能总开关」，首页与设置页不动。
-- 语义：只拦 CAN 发送，Wi-Fi / 网页 / 诊断不受影响。
-
-**Wi-Fi 中继重连退避**
-
-原来 STA 断开后固定每 15 s 调 `WiFi.begin()`，每次触发 2–3 秒全信道扫描，行驶中约 15–20% 时间射频在扫描。改为：
-
-- 连续失败计数 `p4UpFailStreak` 仍然记录，但不再驱动重试间隔（只作诊断）；
-- **行驶中（非 P 挡）一次都不扫描**：每次 `WiFi.begin()` 都要先做 2–3 秒全信道扫描，开车时没用，还会踢掉 AP 客户端；
-- **刚挂 P 挡静默 15 s**：这段时间射频只给 AP，手机能立刻连上热点；
-- **驻车且静默期过后：每 5 分钟试一次**（`P4_UP_PARK_RETRY_MS`）。手动「连接/扫描」按钮（`POST /api/wifi/uplink`、`/api/wifi/uplink/scan`）不受这些门控限制；
-- `/api/wifi/uplink` 新增 `autoRetry / driveBlocked / settleLeftMs / failStreak / retryMs / parked` 字段：`autoRetry=false` 就代表此刻不会有任何扫描。
-
-**实车状态可视化、蓝牙胎压与副驾座椅记忆（`v3.35.3-amen.8`）**
-
-- 新增只读车身门盖/灯光/转角解析（`feifan_body_state.h`）、高压 BMS 扩展遥测（`feifan_battery.h`）、Tesla/Autel BLE 胎压被动扫描与驻车 GATT 读取（`tpms_ble.h` / `tpms_pure.h`），以及副驾座椅记忆（`seat_memory.h` / `seat_memory_pure.h`）。
+- 新增只读车身门盖/灯光/转角解析（`feifan_body_state.h`）、高压 BMS 扩展遥测（`feifan_battery.h`），以及 Tesla/Autel BLE 胎压被动扫描与驻车 GATT 读取（`tpms_ble.h` / `tpms_pure.h`）。
 - 首页车辆卡片 `#carHero` 升级为实拍俯视车型图：实时联动门盖开合/转向/雾灯/大灯/充电口，支持原厂轮毂与对应冷胎压选择；顶部 4 枚状态胶囊单行自适应平铺（`蓝牙` / `后视镜` / `转角` / `电量·续航`），电池数据下方两栏对称展示 `CAN` 与 `R79 注入`。
-- 重组首页 5 项快捷开关并收拢冗余卡片，设置页「语言」改为与「外观」一致的半透明下拉菜单并支持中/英文实时切换。
+- 重组首页快捷开关并收拢冗余卡片，设置页「语言」改为与「外观」一致的半透明下拉菜单并支持中/英文实时切换。
 
 **Web 面板与灯光开关**
 
