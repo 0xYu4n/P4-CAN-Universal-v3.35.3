@@ -1547,6 +1547,7 @@ static bool nagDecideInjection(uint8_t dlc,
 
 static void nagObserveHandsOnState(uint8_t ho, uint32_t now) {
   portENTER_CRITICAL(&nagCtxMux);
+  nagCtx.lastApStateMs = now ? now : 1u;
   if (ho != nagCtx.handsOnState) {
     const uint8_t previousHandsOnState = nagCtx.handsOnState;
     nagCtx.prevHandsOnState = previousHandsOnState;
@@ -1911,8 +1912,19 @@ static void nagProcessNativeAFrame(const struct CanFrame& rxf) {
   bool canSeen = p4CanRxCount[P4_PARTY] > 1000;  // Warm up on actual Party traffic.
   bool apValid, apActiveForNag;
   nagApGateSnapshot(apValid, apActiveForNag);
+  uint8_t dasHo = 0u;
+  unsigned long dasHoMs = 0u;
+  portENTER_CRITICAL(&nagCtxMux);
+  dasHo = nagCtx.handsOnState;
+  dasHoMs = nagCtx.lastApStateMs;
+  portEXIT_CRITICAL(&nagCtxMux);
+  // 安全退避：当 0x399 DAS_handsOnState >= 5（二级急促/红手紧急接管/强制减速）时，
+  // 立即停止一切 0x370 扭矩与 HO=1 注入，避免误判驾驶员已接管而提前解除红手警告。
+  const bool dasTakeoverActive =
+      ((apValid || (dasHoMs != 0u && (uint32_t)(nowMs - (uint32_t)dasHoMs) <= 1500u)) && dasHo >= 5u);
   const NagSkipReasonPure eligibility = nagEligibilityReasonPure(
-      en, bootDelayPassed, canSeen, isOurs, ho, apValid, apActiveForNag, ignoreApState);
+      en, bootDelayPassed, canSeen, isOurs, ho, apValid, apActiveForNag,
+      ignoreApState, dasTakeoverActive);
   if (eligibility != NAG_SKIP_NONE) {
     // A real gate closure cancels a Mode H event. A local self-echo is merely
     // ignored and must not tear down the live event session.
