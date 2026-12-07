@@ -7,8 +7,8 @@ A customized fork of **P4-CAN Universal v3.35.3** by [@06066060606060](https://g
 The dashboard is a single-page web app embedded in the firmware (gzip-compressed into flash). Open it from a phone connected to the board's access point.
 
 - Upstream: [06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock) (GPL-3.0)
-- Releases (latest tag `v3.35.3-amen.9`): `P4-CAN-Universal-v3.35.3.ino.bin` for OTA, `P4-CAN-Universal-v3.35.3.ino.merged.bin` (32 MB, full flash image, flash at `0x0`) for USB/esptool
-- Since `v3.35.3-amen.9`: secondary CAN `0x219` TPMS source with sensor battery, front fog follow strobe on BODY `0x273`, and a 6 s active BLE TPMS scan
+- Releases (latest tag `v3.35.3-amen.10`): `P4-CAN-Universal-v3.35.3-OTA.bin` for OTA, `P4-CAN-Universal-v3.35.3-FULL-32M.bin` (32 MB, full flash image, flash at `0x0`) for USB/esptool
+- Since `v3.35.3-amen.10`: DAS takeover safety backoff for `0x370` torque injection, phase-synced low-beam & front-fog follow strobe, manual front-fog toggle & continuous rear-fog strobe gesture, dedicated task-notify preemption for TLSSC no-reboot, Bluetooth/S3XY switch decoupling, TPMS fake-beacon filtering, and unified bilingual `dashboard_source.html` (deprecated `zh-CN/` overlay removed)
 
 ---
 
@@ -20,6 +20,7 @@ Roughly 95% of this firmware is other people's work. This branch only adds a han
 | --- | --- | --- | --- |
 | [P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock) `v3.35.3` | [@06066060606060](https://github.com/06066060606060) | **Main upstream**: 3-bus CAN framework, vehicle profiles, R79 / 0x3FD injection, TLSSC, all AP-related features, lighting module, dashboard skeleton, zh-CN translation | GPL-3.0 |
 | [P4Can-automatic-shifting](https://github.com/kl79613/P4Can-automatic-shifting) `f3a16437` (2026-11-20) | [@kl79613](https://github.com/kl79613) | SmartShift automatic gear selection: `gear_shift_pure.h`, `gear_shift_policy_pure.h`, `gear_hint_v12_live_pure.h`, `gear_hint_display_runtime.h` (core files unmodified — only a TX barrier and config persistence were adapted) | See upstream repo |
+| [P4can-universal-noreboot-plus](https://github.com/VictorHall6055/P4can-universal-noreboot-plus) | [@VictorHall6055](https://github.com/VictorHall6055) | Dedicated task-notify preemption architecture for TLSSC no-reboot (`tlssc_norestart.h`), wireless & C5/C6 runtime optimizations | See upstream repo |
 | [espressif/esp-idf](https://github.com/espressif/esp-idf) `v5.5.5` → `9fd7cb7` | Espressif | ECC fix in `third_party/tinycrypt/` (see [issue #19002](https://github.com/espressif/esp-idf/issues/19002)); sha256 provenance in `third_party/tinycrypt/UPSTREAM.json` | Apache-2.0 |
 | [Arduino-ESP32](https://github.com/espressif/arduino-esp32) `3.3.12` | Espressif | Toolchain and the `esp32p4` board definition | LGPL-2.1 / Apache-2.0 |
 
@@ -51,29 +52,11 @@ Fix (`feifan_lighting.h`):
 
 Cost: high-beam strobe follows SCCM at ~5 Hz, fog lights follow the head unit at ~1 Hz, high-beam assist at ~10 Hz, dynamic brake light latency ≤ 100 ms.
 
-**Global master kill switch (Experimental page)**
+**Vehicle Telemetry & BLE TPMS (`v3.35.3-amen.8`)**
 
-- Every injected frame leaves through two functions, `p4CanSendFrame()` and `p4CanSendB()` in `p4_can.h`. Both reject after their argument checks when the switch is on, count the rejection in `p4CanTxRejected[bus]`, and report `P4_CAN_DIAG_TX(..., ESP_ERR_INVALID_STATE)`.
-- Persisted in NVS (namespace `master`, key `kill`); boot prints `MASTER KILL is ON (NVS)`.
-- API: `GET/POST /api/features/master` (`?kill=0|1`), deliberately **not** gated by the lab switch.
-- Entry point is the first row of the *Experimental* page only ("全部功能总开关"). Home and Settings pages are unchanged.
-- Semantics: only CAN transmission is blocked; Wi-Fi, the web UI and diagnostics keep working.
-
-**Wi-Fi uplink reconnect backoff**
-
-The STA used to call `WiFi.begin()` every 15 s after a disconnect, and each call triggered a 2–3 s full-channel scan — roughly 15–20% of radio time spent scanning while driving. Now:
-
-- Failure streak `p4UpFailStreak` is still counted, but it no longer drives the retry interval.
-- **Driving (not in P): no scan is ever started.** Each `WiFi.begin()` costs a 2–3 s channel scan, which is useless on the move and drops AP clients.
-- **Just shifted into P: 15 s of radio silence for the STA**, so the hotspot is immediately connectable from a phone.
-- **Parked, settle elapsed: one attempt every 5 min** (`P4_UP_PARK_RETRY_MS`). The manual connect/scan button (`POST /api/wifi/uplink`, `/api/wifi/uplink/scan`) bypasses all of these gates.
-- `/api/wifi/uplink` reports `failStreak / retryMs / parked`.
-
-**Vehicle Telemetry, BLE TPMS & Passenger Seat Memory (`v3.35.3-amen.8`)**
-
-- Added read-only body/lighting/steering decoding (`feifan_body_state.h`), extended BMS telemetry (`feifan_battery.h`), passive + parked GATT BLE TPMS scanning with CAN fallback (`tpms_ble.h`, `tpms_pure.h`), and passenger seat memory (`seat_memory.h`, `seat_memory_pure.h`).
+- Added read-only body/lighting/steering decoding (`feifan_body_state.h`), extended BMS telemetry (`feifan_battery.h`), and passive + parked GATT BLE TPMS scanning with CAN fallback (`tpms_ble.h`, `tpms_pure.h`).
 - Rebuilt the home hero card (`#carHero`) with real top-down Tesla vehicle views, live door/lid/light/mirror/steering/TPMS corner readouts, factory wheel & recommended cold tire-pressure selector, integrated HV battery stats, single-row 4-chip header (`BT` / `Mirrors` / `Steer` / `SOC · Range`), and symmetrical 2-column `CAN` / `R79 Injection` status bar.
-- Reorganized home quick switches (5 toggles: Auto Blinker, TLSSC, Nag Suppression, Driver Monitor, ISA Suppression) and moved Off-Highway ALC to Settings; unified Settings Language selector into the matching translucent `.setMenuPop` dropdown; added instant EN/ZH switching across the UI.
+- Reorganized home quick switches and unified Settings Language selector into the matching translucent `.setMenuPop` dropdown; added instant EN/ZH switching across the UI.
 
 **Dashboard & Lighting UI**
 
@@ -114,7 +97,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=32M
 
 > Do not use `--output-dir` pointed at an old directory: it will not overwrite the previous artefacts and it is easy to flash the wrong build. Always check the timestamp of `build/*.ino.bin` afterwards.
 
-A full build takes 20–30 minutes. Current release (`v3.35.3-amen.9`): sketch 1,924,400 B (40 %), app image 1,925,104 B.
+A full build takes 20–30 minutes. Current release (`v3.35.3-amen.10`): sketch 1,929,186 B (40 %), app image 1,929,888 B.
 
 ## Flash
 
@@ -151,10 +134,11 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 
 基于**上游 P4-CAN Universal v3.35.3** 的定制分支，运行在 **ESP32-P4 + C6 + 3 × SN65HVD230** 三路 CAN 一体板上，服务于 Tesla Model 3 / Model Y（老款与焕新版）。
 
-面板是内嵌在固件里的单页 Web 应用（gzip 后写入 flash），纯中文界面，手机连上板子热点即可打开。
+面板是内嵌在固件里的单页双语 Web 应用（`dashboard_source.html` 经 gzip 后写入 flash），支持中文 / English 实时切换，手机连上板子热点即可打开。
 
 - 上游主项目：[06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock)（GPL-3.0）
-- 发布包（最新标签 `v3.35.3-amen.9`）：`P4-CAN-Universal-v3.35.3.ino.bin` 用于 OTA；`P4-CAN-Universal-v3.35.3.ino.merged.bin`（32 MB 整片镜像，从 `0x0` 写入）用于 USB 刷写
+- 发布包（最新标签 `v3.35.3-amen.10`）：`P4-CAN-Universal-v3.35.3-OTA.bin` 用于 OTA；`P4-CAN-Universal-v3.35.3-FULL-32M.bin`（32 MB 整片镜像，从 `0x0` 写入）用于 USB 刷写
+- 自 `v3.35.3-amen.10` 起：新增 `0x399` 红手紧急接管时 `0x370` 扭矩注入安全退避保护；修复近光/前雾灯跟随爆闪相位交替问题；新增前雾灯手动开关（首页首位与灯光面板）及后雾灯手势持续爆闪（上滚停止）；TLSSC 免重启升级为独立高优任务即时抢占；解耦无线蓝牙与 S3XY 按键开关；加固 TPMS CAN 路由与伪 `0x022B` 过滤；移除弃用的 `zh-CN/` 覆盖文件，统一使用双语 `dashboard_source.html`
 - 自 `v3.35.3-amen.9` 起：新增 CAN `0x219` 胎压第二来源（含传感器电压）、BODY `0x273` 前雾灯跟随爆闪、蓝牙胎压一次性扫描改为 6 秒主动扫描
 
 ## 上游项目与致谢
@@ -165,6 +149,7 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 | --- | --- | --- | --- |
 | [P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock) `v3.35.3` | [@06066060606060](https://github.com/06066060606060) | **主上游**：三路 CAN 框架、车辆档案、R79/0x3FD 注入、TLSSC、AP 相关全部功能、灯光模块、Web 面板骨架、zh-CN 翻译 | GPL-3.0 |
 | [P4Can-automatic-shifting](https://github.com/kl79613/P4Can-automatic-shifting) `f3a16437`（2026-11-20） | [@kl79613](https://github.com/kl79613) | SmartShift 自动换挡：`gear_shift_pure.h`、`gear_shift_policy_pure.h`、`gear_hint_v12_live_pure.h`、`gear_hint_display_runtime.h`（核心文件未改，只做了 TX 屏障与配置持久化适配） | 见上游仓库 |
+| [P4can-universal-noreboot-plus](https://github.com/VictorHall6055/P4can-universal-noreboot-plus) | [@VictorHall6055](https://github.com/VictorHall6055) | 独立任务通知即时抢占的 TLSSC 免重启思路（`tlssc_norestart.h`）、无线与 C5/C6 运行时优化参考 | 见上游仓库 |
 | [espressif/esp-idf](https://github.com/espressif/esp-idf) `v5.5.5` → `9fd7cb7` | Espressif | `third_party/tinycrypt/` 的 ECC 修复（对应 [issue #19002](https://github.com/espressif/esp-idf/issues/19002)），sha256 溯源见 `third_party/tinycrypt/UPSTREAM.json` | Apache-2.0 |
 | [Arduino-ESP32](https://github.com/espressif/arduino-esp32) `3.3.12` | Espressif | 编译工具链与 `esp32p4` board 定义 | LGPL-2.1 / Apache-2.0 |
 
@@ -194,29 +179,11 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 
 代价：远光爆闪跟 SCCM 约 5 Hz、雾灯跟车机约 1 Hz、远光补发约 10 Hz、动态刹车灯延迟 ≤ 100 ms。
 
-**全局总开关（实验页）**
+**实车状态可视化与蓝牙胎压（`v3.35.3-amen.8`）**
 
-- 所有注入帧的唯一出口 `p4_can.h` 的 `p4CanSendFrame()` / `p4CanSendB()` 在参数检查后统一拦截，计入 `p4CanTxRejected[bus]`，诊断走 `P4_CAN_DIAG_TX(..., ESP_ERR_INVALID_STATE)`。
-- NVS 持久化：namespace `master`，key `kill`；启动时串口打印 `MASTER KILL is ON (NVS)`。
-- API：`GET/POST /api/features/master`（`?kill=0|1`），**不受 LAB 开关门控**。
-- 入口只放「实验」页卡片首行「全部功能总开关」，首页与设置页不动。
-- 语义：只拦 CAN 发送，Wi-Fi / 网页 / 诊断不受影响。
-
-**Wi-Fi 中继重连退避**
-
-原来 STA 断开后固定每 15 s 调 `WiFi.begin()`，每次触发 2–3 秒全信道扫描，行驶中约 15–20% 时间射频在扫描。改为：
-
-- 连续失败计数 `p4UpFailStreak` 仍然记录，但不再驱动重试间隔（只作诊断）；
-- **行驶中（非 P 挡）一次都不扫描**：每次 `WiFi.begin()` 都要先做 2–3 秒全信道扫描，开车时没用，还会踢掉 AP 客户端；
-- **刚挂 P 挡静默 15 s**：这段时间射频只给 AP，手机能立刻连上热点；
-- **驻车且静默期过后：每 5 分钟试一次**（`P4_UP_PARK_RETRY_MS`）。手动「连接/扫描」按钮（`POST /api/wifi/uplink`、`/api/wifi/uplink/scan`）不受这些门控限制；
-- `/api/wifi/uplink` 新增 `autoRetry / driveBlocked / settleLeftMs / failStreak / retryMs / parked` 字段：`autoRetry=false` 就代表此刻不会有任何扫描。
-
-**实车状态可视化、蓝牙胎压与副驾座椅记忆（`v3.35.3-amen.8`）**
-
-- 新增只读车身门盖/灯光/转角解析（`feifan_body_state.h`）、高压 BMS 扩展遥测（`feifan_battery.h`）、Tesla/Autel BLE 胎压被动扫描与驻车 GATT 读取（`tpms_ble.h` / `tpms_pure.h`），以及副驾座椅记忆（`seat_memory.h` / `seat_memory_pure.h`）。
+- 新增只读车身门盖/灯光/转角解析（`feifan_body_state.h`）、高压 BMS 扩展遥测（`feifan_battery.h`），以及 Tesla/Autel BLE 胎压被动扫描与驻车 GATT 读取（`tpms_ble.h` / `tpms_pure.h`）。
 - 首页车辆卡片 `#carHero` 升级为实拍俯视车型图：实时联动门盖开合/转向/雾灯/大灯/充电口，支持原厂轮毂与对应冷胎压选择；顶部 4 枚状态胶囊单行自适应平铺（`蓝牙` / `后视镜` / `转角` / `电量·续航`），电池数据下方两栏对称展示 `CAN` 与 `R79 注入`。
-- 重组首页 5 项快捷开关并收拢冗余卡片，设置页「语言」改为与「外观」一致的半透明下拉菜单并支持中/英文实时切换。
+- 重组首页快捷开关并收拢冗余卡片，设置页「语言」改为与「外观」一致的半透明下拉菜单并支持中/英文实时切换。
 
 **Web 面板与灯光开关**
 
@@ -255,7 +222,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=32M
 
 > 注意：不要用 `--output-dir` 输出到旧目录，它不会覆盖旧产物，容易把上一版刷进去。编译完核对 `build/*.ino.bin` 的时间戳。
 
-全量编译约 20–30 分钟。当前发布包（`v3.35.3-amen.9`）：Sketch 1,924,400 B，app 镜像 1,925,104 B。
+全量编译约 20–30 分钟。当前发布包（`v3.35.3-amen.10`）：Sketch 1,929,186 B，app 镜像 1,929,888 B。
 
 ## 刷写
 

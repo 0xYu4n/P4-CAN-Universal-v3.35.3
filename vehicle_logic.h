@@ -82,6 +82,7 @@ static uint32_t summonRangeCarPosMs = 0u, summonRangeCarPosEpoch = 0u, summonRan
 static bool summonRangePhoneStockValid = false;
 static uint8_t summonRangePhoneStockRaw[8] = {};
 static uint32_t summonRangePhoneStockMs = 0u, summonRangePhoneStockEpoch = 0u, summonRangePhoneStockRx = 0u;
+static uint32_t summonRangeStockPrevMs = 0u, summonRangeStockPeriodMs = 0u, summonRangeBackoffUntilMs = 0u;
 static uint32_t summonRangeGoalRx = 0u;
 static bool summonRangeTxLastValid = false;
 static uint8_t summonRangeTxLastRaw[8] = {};
@@ -98,10 +99,24 @@ static inline bool summonRangeEnabledSnapshot() {
   return en;
 }
 
-static bool summonRangeTrySendLocked(uint32_t nowMs, uint32_t epoch, bool periodic) {
+static inline bool summonRangeBusHealthyForTx() {
+  twai_status_info_t st{};
+  if (!p4CanHandleB() || twai_get_status_info_v2(p4CanHandleB(), &st) != ESP_OK) return false;
+  return st.state == TWAI_STATE_RUNNING && st.tx_error_counter < 32u;
+}
+
+static bool summonRangeTrySendLocked(uint32_t nowMs, uint32_t epoch, bool periodic, bool busHealthy) {
   if (!summonRangeEnabled || !summonRangeSupported() ||
       !twaiReady || !p4CanOnline[p4CanBusB()] || !p4CanAllRunning() ||
       canTxAdministrativeHold || canUsbPassive() || epoch == 0u) {
+    return false;
+  }
+  if (!busHealthy) {
+    summonRangeBackoffUntilMs = (nowMs ? nowMs : 1u) + SUMMON_RANGE_ERROR_BACKOFF_MS;
+    return false;
+  }
+  if (summonRangeBackoffUntilMs != 0u &&
+      (int32_t)(nowMs - summonRangeBackoffUntilMs) < 0) {
     return false;
   }
   if (!summonRangeCarPosValid || summonRangeCarPosEpoch != epoch ||
@@ -112,13 +127,20 @@ static bool summonRangeTrySendLocked(uint32_t nowMs, uint32_t epoch, bool period
       (uint32_t)(nowMs - summonRangePhoneStockMs) > SUMMON_RANGE_STALE_MS) {
     return false;
   }
-  if (periodic && summonRangeTxLastMs != 0u &&
-      (uint32_t)(nowMs - summonRangeTxLastMs) < SUMMON_RANGE_PERIOD_MS) {
-    return false;
+  if (periodic) {
+    if (summonRangeTxLastMs != 0u &&
+        (uint32_t)(nowMs - summonRangeTxLastMs) < SUMMON_RANGE_PERIOD_MS) {
+      return false;
+    }
+    if (!summonRangePeriodicSafePure(nowMs, summonRangePhoneStockMs,
+                                     summonRangeStockPeriodMs, summonRangeBackoffUntilMs)) {
+      return false;
+    }
   }
   twai_message_t out = {};
   out.identifier = SUMMON_RANGE_PHONE_POS_ID;
   out.data_length_code = 8u;
+  out.ss = 1;  // 单次发送，碰撞不死磕重传，彻底避免 TEC 打爆触发 BUS_OFF
   if (!summonRangeApplyPure(summonRangeCarPosRaw, summonRangePhoneStockRaw, out.data)) {
     return false;
   }
@@ -130,6 +152,7 @@ static bool summonRangeTrySendLocked(uint32_t nowMs, uint32_t epoch, bool period
     if (summonRangeTxOk != UINT32_MAX) ++summonRangeTxOk;
     return true;
   }
+  summonRangeBackoffUntilMs = (nowMs ? nowMs : 1u) + SUMMON_RANGE_ERROR_BACKOFF_MS;
   if (summonRangeTxFail != UINT32_MAX) ++summonRangeTxFail;
   return false;
 }
@@ -157,25 +180,35 @@ static inline void summonRangeObserve3DC(const twai_message_t &src) {
 static inline void summonRangeObserve3DBAndFollow(const twai_message_t &src, uint32_t epoch, uint32_t nowMs) {
   if (!summonRangeSupported() || src.extd || src.rtr || src.identifier != SUMMON_RANGE_PHONE_POS_ID ||
       src.data_length_code != 8u || epoch == 0u) return;
+  const bool busHealthy = summonRangeBusHealthyForTx();
   portENTER_CRITICAL(&summonRangeMux);
   const bool echo = summonRangeTxLastValid &&
       (uint32_t)(nowMs - summonRangeTxLastMs) < 150u &&
       memcmp(src.data, summonRangeTxLastRaw, 8u) == 0;
   if (!echo) {
+    const uint32_t ts = nowMs ? nowMs : 1u;
+    if (summonRangeStockPrevMs != 0u && ts > summonRangeStockPrevMs) {
+      const uint32_t dt = (uint32_t)(ts - summonRangeStockPrevMs);
+      if (dt >= SUMMON_RANGE_MIN_PERIOD_MS && dt <= SUMMON_RANGE_MAX_PERIOD_MS) {
+        summonRangeStockPeriodMs = dt;
+      }
+    }
+    summonRangeStockPrevMs = ts;
     memcpy(summonRangePhoneStockRaw, src.data, 8u);
     summonRangePhoneStockValid = true;
-    summonRangePhoneStockMs = nowMs ? nowMs : 1u;
+    summonRangePhoneStockMs = ts;
     summonRangePhoneStockEpoch = epoch;
     if (summonRangePhoneStockRx != UINT32_MAX) ++summonRangePhoneStockRx;
-    (void)summonRangeTrySendLocked(nowMs, epoch, false);
+    (void)summonRangeTrySendLocked(nowMs, epoch, false, busHealthy);
   }
   portEXIT_CRITICAL(&summonRangeMux);
 }
 
 static inline void summonRangeServiceTick(uint32_t nowMs, uint32_t epoch) {
   if (!summonRangeEnabledSnapshot() || !summonRangeSupported()) return;
+  const bool busHealthy = summonRangeBusHealthyForTx();
   portENTER_CRITICAL(&summonRangeMux);
-  (void)summonRangeTrySendLocked(nowMs, epoch, true);
+  (void)summonRangeTrySendLocked(nowMs, epoch, true, busHealthy);
   portEXIT_CRITICAL(&summonRangeMux);
 }
 static bool visionControlApplyFinal(uint8_t *data, uint8_t bus);

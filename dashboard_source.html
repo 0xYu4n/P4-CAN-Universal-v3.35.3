@@ -456,6 +456,38 @@ body.p4-2027 .homeInjectionGrid .homeCan1Card{grid-area:can1!important}
 body.p4-2027 .homeInjectionGrid .homeCan2Card{grid-area:can2!important}
 body.p4-2027 .homeInjectionGrid .homeCan3Card{grid-area:can3!important}
 body.p4-2027 .homeInjectionGrid .homeR79Card{grid-area:r79!important;min-height:0!important;height:auto!important}
+.gpioCard{padding:16px}
+.gpioHead{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:10px}
+.gpioTitle{font-size:17px;font-weight:700;letter-spacing:-.02em}
+.gpioSub{font-size:11px;color:var(--muted);margin-top:2px}
+.gpioPill{padding:4px 10px;border-radius:999px;font-size:10px;font-weight:680;white-space:nowrap;background:rgba(127,127,127,.12);color:var(--muted)}
+.gpioPill.warn{background:rgba(245,158,11,.16);color:#b45309}
+.gpioPill.ok{background:rgba(16,185,129,.16);color:#047857}
+.gpioPill.err{background:rgba(239,68,68,.16);color:#b91c1c}
+.gpioRows{border-top:1px solid var(--line)}
+.gpioRow{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 0;border-bottom:1px solid var(--line)}
+.gpioBusName{font-size:13px;font-weight:660;min-width:0}
+.gpioBusSub{font-size:10px;color:var(--muted);margin-top:2px}
+.gpioPinPair{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.gpioPinLbl{font-size:11px;color:var(--muted);font-weight:620}
+.gpioSelect{appearance:none;-webkit-appearance:none;min-width:66px;height:32px;padding:0 24px 0 11px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:13px;font-weight:620;outline:none}
+.gpioScanBox{padding:14px 0 6px}
+.gpioScanHead{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.gpioScanTitleWrap{display:flex;align-items:center;gap:8px}
+.gpioScanTitle{font-size:14px;font-weight:670}
+.gpioScanBtn{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:999px;padding:7px 14px;font-size:12px;font-weight:650;cursor:pointer}
+.gpioScanBtn:disabled{opacity:.5;cursor:not-allowed}
+.gpioScanBar{height:5px;border-radius:999px;background:var(--line);overflow:hidden;margin:10px 0 8px}
+.gpioScanBar>i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#0a84ff,#0066cc);transition:width .2s ease}
+.gpioScanResult{font-size:11.5px;line-height:1.55;color:var(--ink);margin:6px 0 10px}
+.gpioScanResult .muted{color:var(--muted)}
+.gpioSuggestBtn{margin-top:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:999px;padding:6px 14px;font-size:12px;font-weight:650;cursor:pointer}
+.gpioHint{font-size:11px;color:var(--muted);line-height:1.5;margin:8px 0 14px}
+.gpioActions{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.gpioSaveBtn{border:0;border-radius:999px;padding:10px 22px;background:linear-gradient(180deg,#1a8cff,#006ee6);color:#fff;font-size:13px;font-weight:680;cursor:pointer;box-shadow:0 4px 12px rgba(0,110,230,.24)}
+.gpioSaveBtn:disabled{opacity:.48;box-shadow:none;cursor:not-allowed}
+.gpioSecBtn{border:1px solid var(--line);border-radius:999px;padding:10px 18px;background:var(--bg);color:var(--ink);font-size:13px;font-weight:640;cursor:pointer}
+.gpioSecBtn:disabled{opacity:.48;cursor:not-allowed}
 </style>
 <style>
 body.p4-2027 .homeInjectionGrid .homeBus{padding:12px 10px;min-width:0}
@@ -2030,7 +2062,7 @@ body.p4-2027 .setSearchEmpty{padding:12px 14px;font-size:12px;color:var(--muted)
 <div class="body"><div class="r"><span class="rk2">模板 / 时效 / 接收</span><span id="countryR79StockMeta">等待 0x3FD MUX1</span></div><div class="r"><span class="rk2">原厂原始值</span><span class="labRaw" id="countryR79StockRaw">—</span></div></div>
 <div class="softNote">仅监视。取值发生在 R79 覆盖 bit19=0 与所选 bit47 策略之前。</div></section>
 </div></section>
-<section class="panel" id="panelAbout"><div class="panelin"><div class="paneltop"><button aria-label="Back" class="backbtn">‹</button><div class="paneltitle">Settings</div></div><div class="panelHero">About</div><section class="card"><div class="body" style="padding:20px"><div class="sectiontitle">Firmware Version:</div><div id="aboutFirmwareVersion" style="font-size:28px;font-weight:750;margin-top:12px"></div><div class="sectiontitle" style="margin-top:24px">Developers:</div><div class="softNote" style="font-size:14px">LP_YL, XBmod, Frizull, 3dfx, SupXL</div><div class="sectiontitle">Source Code:</div><a href="https://github.com/06066060606060/P4can-universal-unlock" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px;overflow-wrap:anywhere;color:inherit">https://github.com/06066060606060/P4can-universal-unlock</a><div class="sectiontitle" style="margin-top:24px">Project Discord:</div><a href="https://discord.gg/u8AvvVbJSm" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px;overflow-wrap:anywhere;color:inherit">https://discord.gg/u8AvvVbJSm</a></div></section></div></section>
+<section class="panel" id="panelAbout"><div class="panelin"><div class="paneltop"><button aria-label="Back" class="backbtn">‹</button><div class="paneltitle">Settings</div></div><div class="panelHero">About</div><section class="card"><div class="body" style="padding:20px"><div class="sectiontitle">Firmware Version:</div><div id="aboutFirmwareVersion" style="font-size:28px;font-weight:750;margin-top:12px"></div><div class="sectiontitle" style="margin-top:24px">Developers:</div><div class="softNote" style="font-size:14px">LP_YL, XBmod, Frizull, 3dfx, SupXL, VictorHall6055</div><div class="sectiontitle">Source Code:</div><a href="https://github.com/06066060606060/P4can-universal-unlock" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px;overflow-wrap:anywhere;color:inherit">https://github.com/06066060606060/P4can-universal-unlock</a><div class="sectiontitle" style="margin-top:24px">Project Discord:</div><a href="https://discord.gg/u8AvvVbJSm" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:8px;overflow-wrap:anywhere;color:inherit">https://discord.gg/u8AvvVbJSm</a></div></section></div></section>
 <section class="panel" id="panelSmartShift"><div class="panelin"><div class="paneltop"><button aria-label="Back" class="backbtn">‹</button><div class="paneltitle">Settings</div></div><div class="panelHero">SmartShift</div><div class="panelSub">Experimental automatic shifting · brake confirmation required</div><section class="card"><div class="labControlRow"><div><div class="labControlTitle">Automatic shifting</div><div class="labControlSub">Allow BODY gear requests after brake confirmation</div></div><label class="toggle"><input id="autoShift_enabled" aria-label="Automatic shifting" type="checkbox" disabled/><span class="track"></span></label></div><div class="labControlRow"><div><div class="labControlTitle">Require seat belt</div><div class="labControlSub">Block requests when the seat belt is not confirmed</div></div><label class="toggle"><input id="autoShift_requireSeatbelt" aria-label="Require seat belt" type="checkbox" disabled/><span class="track"></span></label></div><div class="labControlRow"><div><div class="labControlTitle">D/R steering confirmation</div><div class="labControlSub">When no radar or vehicle candidate is available</div></div><label class="toggle"><input id="autoShift_steeringFallback" aria-label="D/R steering confirmation" type="checkbox" disabled/><span class="track"></span></label></div><div class="labControlRow"><div><div class="labControlTitle">Park steering selection</div><div class="labControlSub">Select D/R by steering movement while holding the brake</div></div><label class="toggle"><input id="autoShift_parkSteeringFallback" aria-label="Park steering selection" type="checkbox" disabled/><span class="track"></span></label></div><div class="labControlRow"><div><div class="labControlTitle">D/R obstacle steering confirmation</div><div class="labControlSub">Require steering movement for radar candidates in D/R</div></div><label class="toggle"><input id="autoShift_requireSteering" aria-label="D/R obstacle steering confirmation" type="checkbox" disabled/><span class="track"></span></label></div><div class="labControlRow"><div class="labControlTitle">Protocol</div><select class="selectArrow labSelect" id="autoShift_protocol" aria-label="Shifting protocol" disabled><option value="AUTO">AUTO</option><option value="V12">V12 · 0x229</option><option value="V13V14">V13/V14 · 0x678</option></select></div><div class="labControlRow"><div><div class="labControlTitle">停止模式</div><div class="labControlSub">保持（单踏板）或缓行（深踩刹车 ≥8mm + 持续转向扭矩触发）</div></div><select class="selectArrow labSelect" id="autoShift_stoppingMode" aria-label="停止模式" disabled><option value="HOLD">保持（单踏板）</option><option value="CREEP">缓行（非单踏板）</option></select></div><div class="labControlRow"><div class="labControlTitle">Speed source</div><select class="selectArrow labSelect" id="autoShift_speedBus" aria-label="Speed source" disabled><option value="0">BODY</option><option value="1">CHASSIS</option><option value="2">PARTY</option></select></div><div class="body" style="padding:18px"><div class="fieldgrid"><div class="field"><label for="autoShift_maxKph">Maximum shifting speed (km/h)</label><input id="autoShift_maxKph" type="number" min="0" max="8" step="1" value="8" disabled/></div><div class="field"><label for="autoShift_hardCutKph">Hard speed cutoff (km/h)</label><input id="autoShift_hardCutKph" type="number" min="1" max="30" step="1" value="10" disabled/></div><div class="field"><label for="autoShift_cooldownMs">Cooldown (ms)</label><input id="autoShift_cooldownMs" type="number" min="0" max="10000" step="1" value="200" disabled/></div><div class="field"><label for="autoShift_obstacleCm">Obstacle threshold (cm)</label><input id="autoShift_obstacleCm" type="number" min="1" max="499" step="1" value="60" disabled/></div><div class="field"><label for="autoShift_parkSideCm">Park side sensor limit (cm)</label><input id="autoShift_parkSideCm" type="number" min="10" max="200" step="1" value="30" disabled/></div><div class="field"><label for="autoShift_parkRearCm">Park rear-open bias (cm)</label><input id="autoShift_parkRearCm" type="number" min="50" max="450" step="1" value="180" disabled/></div><div class="field"><label for="autoShift_pDeg">Park steering angle (°)</label><input id="autoShift_pDeg" type="number" min="1" max="720" step="1" value="15" disabled/></div><div class="field"><label for="autoShift_drDeg">D/R steering angle (°)</label><input id="autoShift_drDeg" type="number" min="1" max="720" step="1" value="30" disabled/></div><div class="field"><label for="autoShift_obstacleDeg">Obstacle steering angle (°)</label><input id="autoShift_obstacleDeg" type="number" min="1" max="720" step="1" value="30" disabled/></div></div></div><div class="body"><div class="r"><span>Execution state</span><span id="autoShiftState">—</span></div><div class="r"><span>Candidate / source</span><span id="autoShiftCandidate">—</span></div><div class="r"><span>Gate / reason</span><span id="autoShiftReason">—</span></div><div class="r"><span>Requests / confirmed / failed</span><span id="autoShiftCounts">—</span></div><div class="r"><span>Request templates V12 / V13–14</span><span id="autoShiftTemplates">—</span></div></div><div class="softNote">A new brake press is required for each request. Unsupported routes and stale inputs block execution. Park steering selection is calibrated only for Model Y Legacy.</div><div class="softNote">Source by kl79613</div></section></div></section>
 <section class="panel" id="panelBatteryPreheat"><div class="panelin"><div class="paneltop"><button aria-label="Back" class="backbtn">‹</button><div class="paneltitle">Settings</div></div>
 <div class="panelHero">Battery Preheating</div><div class="panelSub">Battery preheat and thermal status.</div>
@@ -2187,12 +2219,7 @@ body.p4-2027 .setSearchEmpty{padding:12px 14px;font-size:12px;color:var(--muted)
 <div class="body"><div class="r"><span class="rk2">AP ownership</span><span id="apDriveProfileOwnership">—</span></div><div class="r"><span class="rk2">Selected regen</span><span id="apDriveProfileRegenStatus">—</span></div></div>
 </section><div class="softNote">Production feature. A manual LAB PedalMap target remains RAM-only and resumes after AP Accel / Regen releases 0x334.</div></div></section>
 
-<section class="panel" id="panelCanGpio"><div class="panelin"><div class="paneltop"><button aria-label="Back" class="backbtn"><svg aria-hidden="true" class="backIcon" viewbox="0 0 24 24"><path d="M15 18l-6-6 6-6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path></svg></button><div class="paneltitle">Settings</div></div><div class="panelHero">CAN GPIO</div><div class="panelSub">Set physical CAN pins. Changes apply after reboot. GPIO numbers are not connector pin numbers.</div><div class="settingsSaveState" id="canGpioState" role="status" aria-live="polite">Open to load the active mapping.</div>
-<section class="card"><div class="listrow"><div><div class="listkey">CAN 1 · <span data-can-role="1">BODY</span></div><div class="listdesc" id="canGpio1Active">Active pins unavailable</div></div></div><div class="fieldgrid"><div class="field"><label for="canGpio1Tx">TX GPIO</label><input id="canGpio1Tx" aria-label="CAN 1 TX GPIO" type="number" inputmode="numeric" min="0" max="54" step="1" list="canGpioPins" value="20" disabled/></div><div class="field"><label for="canGpio1Rx">RX GPIO</label><input id="canGpio1Rx" aria-label="CAN 1 RX GPIO" type="number" inputmode="numeric" min="0" max="54" step="1" list="canGpioPins" value="21" disabled/></div></div></section>
-<section class="card"><div class="listrow"><div><div class="listkey">CAN 2 · <span data-can-role="2">CHASSIS</span></div><div class="listdesc" id="canGpio2Active">Active pins unavailable</div></div></div><div class="fieldgrid"><div class="field"><label for="canGpio2Tx">TX GPIO</label><input id="canGpio2Tx" aria-label="CAN 2 TX GPIO" type="number" inputmode="numeric" min="0" max="54" step="1" list="canGpioPins" value="22" disabled/></div><div class="field"><label for="canGpio2Rx">RX GPIO</label><input id="canGpio2Rx" aria-label="CAN 2 RX GPIO" type="number" inputmode="numeric" min="0" max="54" step="1" list="canGpioPins" value="23" disabled/></div></div></section>
-<section class="card"><div class="listrow"><div><div class="listkey">CAN 3 · <span data-can-role="3">PARTY</span></div><div class="listdesc" id="canGpio3Active">Active pins unavailable</div></div></div><div class="fieldgrid"><div class="field"><label for="canGpio3Tx">TX GPIO</label><input id="canGpio3Tx" aria-label="CAN 3 TX GPIO" type="number" inputmode="numeric" min="0" max="54" step="1" list="canGpioPins" value="26" disabled/></div><div class="field"><label for="canGpio3Rx">RX GPIO</label><input id="canGpio3Rx" aria-label="CAN 3 RX GPIO" type="number" inputmode="numeric" min="0" max="54" step="1" list="canGpioPins" value="27" disabled/></div></div></section>
-<datalist id="canGpioPins"><option value="0"></option><option value="1"></option><option value="2"></option><option value="3"></option><option value="4"></option><option value="5"></option><option value="7"></option><option value="8"></option><option value="9"></option><option value="10"></option><option value="11"></option><option value="12"></option><option value="13"></option><option value="20"></option><option value="21"></option><option value="22"></option><option value="23"></option><option value="26"></option><option value="27"></option><option value="28"></option><option value="29"></option><option value="30"></option><option value="31"></option><option value="32"></option><option value="33"></option><option value="34"></option><option value="35"></option><option value="36"></option><option value="37"></option><option value="38"></option><option value="39"></option><option value="40"></option><option value="41"></option><option value="42"></option><option value="43"></option><option value="44"></option><option value="45"></option><option value="46"></option><option value="47"></option><option value="48"></option><option value="49"></option><option value="50"></option><option value="51"></option><option value="52"></option><option value="53"></option></datalist>
-<section class="card"><div class="controlgrid"><button class="btn" id="canGpioReload">Reload</button><button class="btn primary" id="canGpioSave" disabled>Save &amp; Reboot</button></div><div class="softNote">GPIO0–54 are supported. In use: 6, 14–19, 24–25, 54 (C6 / USB). Each pin can be used only once. Check onboard wiring and I/O voltage; change wiring with power off. Feature and setup resets preserve this mapping; Factory Reset clears it.</div></section></div></section>
+<section class="panel" id="panelCanGpio"><div class="panelin"><div class="paneltop"><button aria-label="Back" class="backbtn"><svg aria-hidden="true" class="backIcon" viewbox="0 0 24 24"><path d="M15 18l-6-6 6-6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path></svg></button><div class="paneltitle">设置</div></div><div class="panelHero">CAN GPIO</div><div class="panelSub">自动扫描或手动指定三路 CAN 的物理 TX / RX 引脚，保存后重启生效。</div><section class="card gpioCard"><div class="gpioHead"><div><div class="gpioTitle">引脚编辑</div><div class="gpioSub">三路 CAN 的 TX / RX 引脚</div></div><span class="gpioPill" id="canGpioEditPill">加载中</span></div><div class="gpioRows"><div class="gpioRow"><div><div class="gpioBusName">CAN 1 · <span data-can-role="1">BODY</span></div><div class="gpioBusSub" id="canGpio1Active">当前：读取中…</div></div><div class="gpioPinPair"><span class="gpioPinLbl">TX</span><select class="selectArrow gpioSelect" id="canGpio1Tx" aria-label="CAN 1 TX GPIO" disabled></select><span class="gpioPinLbl">RX</span><select class="selectArrow gpioSelect" id="canGpio1Rx" aria-label="CAN 1 RX GPIO" disabled></select></div></div><div class="gpioRow"><div><div class="gpioBusName">CAN 2 · <span data-can-role="2">CHASSIS</span></div><div class="gpioBusSub" id="canGpio2Active">当前：读取中…</div></div><div class="gpioPinPair"><span class="gpioPinLbl">TX</span><select class="selectArrow gpioSelect" id="canGpio2Tx" aria-label="CAN 2 TX GPIO" disabled></select><span class="gpioPinLbl">RX</span><select class="selectArrow gpioSelect" id="canGpio2Rx" aria-label="CAN 2 RX GPIO" disabled></select></div></div><div class="gpioRow"><div><div class="gpioBusName">CAN 3 · <span data-can-role="3">PARTY</span></div><div class="gpioBusSub" id="canGpio3Active">当前：读取中…</div></div><div class="gpioPinPair"><span class="gpioPinLbl">TX</span><select class="selectArrow gpioSelect" id="canGpio3Tx" aria-label="CAN 3 TX GPIO" disabled></select><span class="gpioPinLbl">RX</span><select class="selectArrow gpioSelect" id="canGpio3Rx" aria-label="CAN 3 RX GPIO" disabled></select></div></div></div><div class="gpioScanBox"><div class="gpioScanHead"><div class="gpioScanTitleWrap"><span class="gpioScanTitle">自动检测</span><span class="gpioPill" id="canGpioScanBadge">未检测</span></div><button class="gpioScanBtn" id="canGpioScanBtn" type="button">开始检测</button></div><div class="gpioScanBar"><i id="canGpioScanBar"></i></div><div class="gpioScanResult" id="canGpioScanResult" style="display:none"></div><div class="gpioHint">检测只读取引脚电平，不发送任何 CAN 帧、不停止 CAN、不改动配置。请让车辆上电，并确认总线有流量后再检测。</div></div><div class="gpioActions"><button class="gpioSaveBtn" id="canGpioSave" type="button" disabled>保存引脚</button><button class="gpioSecBtn" id="canGpioReset" type="button">恢复默认</button></div><div class="softNote" id="canGpioState" role="status" aria-live="polite" style="margin:0 0 8px;padding:0">打开以加载当前映射。</div><div class="softNote" style="margin:0;padding:0">可选引脚由固件白名单决定（0–5、7–13、20–23、26–53）。TX 与 RX 不能同脚，三路之间也不能复用；保存后按固件策略重新初始化，页面不校验硬件。</div></section></div></section>
 <section class="panel" id="panelWireless"><div class="panelin"><div class="paneltop"><button aria-label="Back" class="backbtn"><svg aria-hidden="true" class="backIcon" viewbox="0 0 24 24"><path d="M15 18l-6-6 6-6" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"></path></svg></button><div class="paneltitle">Settings</div></div><div class="panelHero">Wireless</div><div class="panelSub">Manage Bluetooth, automatic S3XY reconnection and the dashboard Wi-Fi connection.</div><div class="settingsSaveState" role="status" aria-live="polite"></div>
 <section class="card" id="wirelessOverviewCard"><div class="detailRow"><div><div class="detailLeft">Bluetooth Master</div><div class="detailSub">Instant on/off · pairings saved.</div></div><div style="display:flex;align-items:center;gap:9px"><span class="wirelessStatus" id="s3MasterState">—</span><label class="toggle"><input id="s3MasterToggle" type="checkbox"/><span class="track"></span></label></div></div><div class="detailRow"><div><div class="detailLeft">S3XY Auto Connect</div><div class="detailSub">Reconnects saved buttons automatically.</div></div><label class="toggle"><input id="s3AutoToggle" type="checkbox"/><span class="track"></span></label></div><div class="detailRow"><div><div class="detailLeft">Wi-Fi</div><div class="detailSub" id="wifiStatusSub">Dashboard access point</div></div><span class="detailValue good" id="wirelessWifiState">ON · Dashboard AP</span></div><div class="detailRow"><div><div class="detailLeft">Registered Buttons</div><div class="detailSub">Saved S3XY registry</div></div><span class="detailValue" id="wirelessDeviceCount">0</span></div></section>
 <div class="detailSectionLabel">WI-FI ACCESS POINT</div>
@@ -2741,69 +2768,142 @@ async function fetchLab(prefetched=null){try{const s=prefetched||await jget('/ap
 // CAN_GPIO_SETTINGS_BEGIN
 const canGpioInUse=[6,14,15,16,17,18,19,24,25,54];
 const canGpioAllowed=Array.from({length:55},(_,pin)=>pin).filter(pin=>!canGpioInUse.includes(pin));
-const canGpioState={response:null,loaded:false,saving:false,visible:false,dirty:false,epoch:0,message:''};
+const canGpioState={response:null,loaded:false,saving:false,scanning:false,visible:false,dirty:false,epoch:0,message:'',scanData:null};
+function populateCanGpioSelects(){
+ const opts=canGpioAllowed.map(p=>'<option value="'+p+'">'+p+'</option>').join('');
+ for(let n=1;n<=3;n++)for(const suffix of ['Tx','Rx']){const el=$('canGpio'+n+suffix);if(el&&!el.options.length)el.innerHTML=opts}
+}
+populateCanGpioSelects();
 function canGpioMap(value){
- if(!Array.isArray(value)||value.length!==3)throw Error('Invalid GPIO mapping response');
- const seen=new Set();return value.map(row=>{if(!row)throw Error('Invalid GPIO mapping response');const next={};for(const key of ['tx','rx']){const pin=row[key];if(!Number.isInteger(pin)||!canGpioAllowed.includes(pin))throw Error('Choose a free GPIO in 0-54');if(seen.has(pin))throw Error('Each GPIO must be unique');seen.add(pin);next[key]=pin}return next});
+ if(!Array.isArray(value)||value.length!==3)throw Error('GPIO 映射数据格式无效');
+ const seen=new Set();return value.map(row=>{if(!row)throw Error('GPIO 映射数据格式无效');const next={};for(const key of ['tx','rx']){const pin=row[key];if(!Number.isInteger(pin)||!canGpioAllowed.includes(pin))throw Error('请选择白名单内的有效 GPIO (0–53)');if(seen.has(pin))throw Error('六个引脚不能重复');seen.add(pin);next[key]=pin}return next});
 }
 function canGpioResponse(value){
- if(!value||value.ok!==true||typeof value.valid!=='boolean'||typeof value.rebootRequired!=='boolean'||typeof value.canStopped!=='boolean'||typeof value.error!=='string'||JSON.stringify(value.allowedPins)!==JSON.stringify(canGpioAllowed))throw Error('GPIO settings unavailable');
+ if(!value||value.ok!==true||typeof value.valid!=='boolean'||typeof value.rebootRequired!=='boolean'||typeof value.canStopped!=='boolean'||typeof value.error!=='string'||JSON.stringify(value.allowedPins)!==JSON.stringify(canGpioAllowed))throw Error('无法获取 GPIO 配置');
  const next={...value,defaults:canGpioMap(value.defaults),saved:value.saved===null?null:canGpioMap(value.saved),active:value.active===null?null:canGpioMap(value.active)};
- if(next.valid!==!!next.active)throw Error('Active GPIO mapping unavailable');return next;
+ if(next.valid!==!!next.active)throw Error('当前活动 GPIO 映射不可用');return next;
 }
-function canGpioDraft(){return canGpioMap([1,2,3].map(n=>{const row={};for(const [key,suffix] of [['tx','Tx'],['rx','Rx']]){const text=$('canGpio'+n+suffix).value;if(!/^\d{1,2}$/.test(text))throw Error('Enter a free GPIO number in 0-54');row[key]=Number(text)}return row}));}
+function canGpioDraft(){return canGpioMap([1,2,3].map(n=>{const row={};for(const [key,suffix] of [['tx','Tx'],['rx','Rx']]){const text=$('canGpio'+n+suffix).value;if(!/^\d{1,2}$/.test(text))throw Error('请选择有效 GPIO 编号');row[key]=Number(text)}return row}));}
 function canGpioEqual(a,b){return JSON.stringify(a)===JSON.stringify(b)}
+function applyCanGpioMappingToInputs(mapping){
+ if(!mapping)return;
+ mapping.forEach((row,i)=>{for(const [key,suffix] of [['tx','Tx'],['rx','Rx']])$('canGpio'+(i+1)+suffix).value=String(row[key])});
+}
 function renderCanGpio(){
  const state=canGpioState,response=state.response;let draft=null,invalid='';try{draft=canGpioDraft()}catch(e){invalid=e.message}
  for(let n=1;n<=3;n++){
   for(const suffix of ['Tx','Rx'])$('canGpio'+n+suffix).disabled=!state.loaded||state.saving;
-  const active=response?.active?.[n-1];$('canGpio'+n+'Active').textContent=active?'Active · TX '+active.tx+' / RX '+active.rx:'Active pins unavailable';
+  const active=response?.active?.[n-1];$('canGpio'+n+'Active').textContent=active?'当前 · TX '+active.tx+' / RX '+active.rx:'当前引脚不可用';
  }
  for(let n=1;n<=3;n++)document.querySelectorAll('#panelCanGpio [data-can-role="'+n+'"]').forEach(el=>el.textContent=physicalCanRole(n));
- const changed=response&&(!canGpioEqual(draft,response.saved)||!response.valid||response.rebootRequired||response.canStopped);
+ const baseSaved=response?(response.saved||response.defaults):null;
+ const changed=response&&(!canGpioEqual(draft,baseSaved)||!response.valid||response.rebootRequired||response.canStopped);
  $('canGpioSave').disabled=!state.loaded||state.saving||!!invalid||!changed;
- $('canGpioReload').disabled=state.saving;
+ $('canGpioReset').disabled=!state.loaded||state.saving;
+ $('canGpioScanBtn').disabled=state.saving||state.scanning;
+ const pill=$('canGpioEditPill');
+ if(!state.loaded){pill.className='gpioPill';pill.textContent='加载中';}
+ else if(response.canStopped||!response.valid){pill.className='gpioPill err';pill.textContent='CAN异常';}
+ else if(invalid){pill.className='gpioPill err';pill.textContent='引脚冲突';}
+ else if(changed){pill.className='gpioPill warn';pill.textContent='待保存';}
+ else{pill.className='gpioPill ok';pill.textContent='已生效';}
  const problem=response?.error||'';
- $('canGpioState').textContent=state.message||(!state.loaded?'Loading GPIO settings…':invalid||(!response.valid?'CAN is disabled. '+(problem||'Correct the mapping, then save.'):response.canStopped?'CAN is stopped. '+(problem||'Retry saving or use Settings → Reboot.'):problem?problem+' · Review the mapping before reboot.':response.rebootRequired?'Reboot required · review the mapping before saving.':changed?'Unsaved changes · reboot to apply':'Active mapping · no changes'));
+ $('canGpioState').textContent=state.message||(!state.loaded?'正在加载 GPIO 设置…':invalid||(!response.valid?'CAN 已禁用：'+(problem||'请修正映射后保存。'):response.canStopped?'CAN 已停止：'+(problem||'请重试保存或重启设备。'):problem?problem+' · 请检查后重启生效。':response.rebootRequired?'需要重启生效 · 请确认后保存并重启。':changed?'有未保存的修改 · 点击「保存引脚」后重启生效':'当前映射已生效 · 无需保存'));
 }
 async function loadCanGpio(discard=false){
  const state=canGpioState;if(state.saving)return;
- if(discard&&state.dirty&&!confirm('Discard unsaved GPIO changes and reload?'))return;
+ if(discard&&state.dirty&&!confirm('放弃未保存的引脚修改并恢复默认/当前配置？'))return;
  if(discard)state.dirty=false;
- const owner=++state.epoch;state.loaded=false;state.message='Loading GPIO settings…';renderCanGpio();
+ const owner=++state.epoch;state.loaded=false;state.message='正在加载 GPIO 设置…';renderCanGpio();
  try{
-  const response=await dashboardFetch('/api/system/can-gpio',{cache:'no-store'});if(!response.ok)throw Error('GPIO settings unavailable');const value=canGpioResponse(await response.json());
+  const response=await dashboardFetch('/api/system/can-gpio',{cache:'no-store'});if(!response.ok)throw Error('无法获取 GPIO 配置');const value=canGpioResponse(await response.json());
   if(owner!==state.epoch||!state.visible||state.saving)return;
   state.response=value;state.loaded=true;state.message='';
-  if(!state.dirty)(value.saved||value.defaults).forEach((row,i)=>{for(const [key,suffix] of [['tx','Tx'],['rx','Rx']])$('canGpio'+(i+1)+suffix).value=String(row[key])});
+  if(!state.dirty)applyCanGpioMappingToInputs(value.saved||value.defaults);
   ok();renderCanGpio();
- }catch(e){if(owner!==state.epoch||!state.visible)return;state.loaded=false;state.message='GPIO settings unavailable · use Reload';renderCanGpio()}
+ }catch(e){if(owner!==state.epoch||!state.visible)return;state.loaded=false;state.message='GPIO 设置加载失败，请重试';renderCanGpio()}
+}
+async function scanCanGpio(){
+ const state=canGpioState;if(state.saving||state.scanning)return;
+ state.scanning=true;state.scanData=null;
+ const badge=$('canGpioScanBadge'),bar=$('canGpioScanBar'),res=$('canGpioScanResult');
+ badge.className='gpioPill warn';badge.textContent='检测中';
+ bar.style.width='35%';
+ res.style.display='none';res.innerHTML='';
+ renderCanGpio();
+ try{
+  const timer=setTimeout(()=>{if(state.scanning)bar.style.width='78%'},90);
+  const response=await dashboardFetch('/api/system/can-gpio/scan',{method:'POST',cache:'no-store'});
+  clearTimeout(timer);
+  if(!response.ok)throw Error('扫描请求失败');
+  const data=await response.json();
+  if(!data||data.ok!==true||!Array.isArray(data.hits)||!Array.isArray(data.suggested))throw Error('扫描结果格式错误');
+  state.scanData=data;
+  bar.style.width='100%';
+  badge.className=data.hits.length?'gpioPill ok':'gpioPill warn';
+  badge.textContent=data.hits.length?'检测完成':'未检测到流量';
+  const hitText=data.hits.length
+   ?data.hits.map(h=>'GPIO '+h.pin+' ('+h.edges+' 次跳变)').join(' · ')
+   :'未检测到明显 CAN 总线跳变（请确认车辆已上电且总线有通信）';
+  const sug=data.suggested;
+  const sugHtml=data.hits.length
+   ?'<div>建议 (TX/RX)：'+['车身','底盘','扩展'].map((n,i)=>n+' '+sug[i].tx+'/'+sug[i].rx).join(' · ')+'</div><button class="gpioSuggestBtn" id="canGpioApplySuggest" type="button">应用建议</button>'
+   :'';
+  res.innerHTML='<div>检测完成 · 命中 '+data.hits.length+' 个候选引脚</div><div class="muted">命中：'+hitText+'</div>'+sugHtml;
+  res.style.display='block';
+  const applyBtn=$('canGpioApplySuggest');
+  if(applyBtn){
+   applyBtn.onclick=()=>{
+    try{
+     const mapped=canGpioMap(sug);
+     applyCanGpioMappingToInputs(mapped);
+     state.dirty=true;state.message='已填入自动检测建议的引脚，请点击「保存引脚」生效。';
+     renderCanGpio();
+    }catch(e){state.message=e.message;renderCanGpio()}
+   };
+  }
+  ok();
+ }catch(e){
+  bar.style.width='0';
+  badge.className='gpioPill err';badge.textContent='检测失败';
+  res.innerHTML='<div class="muted">检测失败：'+(e.message||'请求异常')+'</div>';
+  res.style.display='block';
+ }finally{
+  state.scanning=false;renderCanGpio();
+ }
+}
+function resetCanGpioToDefaults(){
+ const state=canGpioState;if(!state.loaded||state.saving)return;
+ const defs=state.response?.defaults||[{tx:20,rx:21},{tx:22,rx:23},{tx:26,rx:27}];
+ applyCanGpioMappingToInputs(defs);
+ state.dirty=true;state.message='已恢复默认引脚（20/21 · 22/23 · 26/27），点击「保存引脚」后生效。';
+ renderCanGpio();
 }
 async function saveCanGpio(){
  const state=canGpioState;if(!state.loaded||state.saving)return;let mapping;try{mapping=canGpioDraft()}catch(e){state.message=e.message;renderCanGpio();return}
  if($('canGpioSave').disabled)return;
- const summary=mapping.map((row,i)=>'CAN '+(i+1)+' '+physicalCanRole(i+1)+': TX'+row.tx+' / RX'+row.rx).join('\n');
- if(!confirm('Save this mapping and reboot P4-CAN?\n\n'+summary+'\n\nChange wiring with power off. CAN communication stops during this operation.'))return;
- state.saving=true;++state.epoch;state.message='Saving GPIO mapping…';renderCanGpio();let confirmed=false;
+ const summary=mapping.map((row,i)=>'CAN '+(i+1)+' '+['车身','底盘','扩展'][i]+': TX'+row.tx+' / RX'+row.rx).join('\n');
+ if(!confirm('保存以下引脚映射并重启 P4-CAN？\n\n'+summary+'\n\n如需调整硬件接线请在断电后操作；保存过程中 CAN 通信会短暂停止。'))return;
+ state.saving=true;++state.epoch;state.message='正在保存 GPIO 映射…';renderCanGpio();let confirmed=false;
  try{
   const args=new URLSearchParams();mapping.forEach((row,i)=>{args.set('tx'+(i+1),String(row.tx));args.set('rx'+(i+1),String(row.rx))});
   const response=await dashboardFetch('/api/system/can-gpio?'+args.toString(),{method:'POST'});let body=null;try{body=await response.json()}catch(e){}
   if(!response.ok){
-   if(body?.ok!==false||typeof body.error!=='string'||typeof body.canStopped!=='boolean'||typeof body.rebootRequired!=='boolean')throw Error('Unconfirmed GPIO save');
+   if(body?.ok!==false||typeof body.error!=='string'||typeof body.canStopped!=='boolean'||typeof body.rebootRequired!=='boolean')throw Error('GPIO 保存未确认');
    state.message=body.error;state.response={...state.response,canStopped:body.canStopped,rebootRequired:body.rebootRequired,error:body.error};
-   if(body.canStopped)state.message+=' · CAN is stopped. Retry saving or use Settings → Reboot.';
-   else if(body.rebootRequired)state.message+=' · CAN stop is not confirmed. Retry or use Settings → Reboot.';
+   if(body.canStopped)state.message+=' · CAN 已停止，请重试保存或手动重启。';
+   else if(body.rebootRequired)state.message+=' · 请重试保存或手动重启。';
    return;
   }
-  if(body?.ok!==true||body?.rebooting!==true)throw Error('Unconfirmed GPIO save');
-  confirmed=true;state.message='Saved · rebooting P4-CAN…';ok();renderCanGpio();
-  waitForP4CanReconnect({title:'Applying CAN GPIO',sub:'Reconnect to the P4-CAN access point. Confirm the transceiver wiring matches the saved GPIO mapping.'});
- }catch(e){state.loaded=false;state.message='Save not confirmed · reconnect and Reload before retrying'}
+  if(body?.ok!==true||body?.rebooting!==true)throw Error('GPIO 保存未确认');
+  confirmed=true;state.message='已保存 · 正在重启 P4-CAN…';ok();renderCanGpio();
+  waitForP4CanReconnect({title:'正在应用 CAN GPIO',sub:'请重新连接 P4-CAN 热点，并确认硬件接线与保存的引脚一致。'});
+ }catch(e){state.loaded=false;state.message='保存未确认 · 请重连后重试'}
  finally{if(!confirmed){state.saving=false;renderCanGpio()}}
 }
 function canGpioVisibility(){const state=canGpioState,visible=$('panelCanGpio').classList.contains('show')&&!document.hidden;if(visible===state.visible)return;state.visible=visible;if(visible)loadCanGpio();else ++state.epoch}
-for(let n=1;n<=3;n++)for(const suffix of ['Tx','Rx'])$('canGpio'+n+suffix).addEventListener('input',()=>{canGpioState.dirty=true;canGpioState.message='';renderCanGpio()});
-$('canGpioReload').onclick=()=>loadCanGpio(true);$('canGpioSave').onclick=saveCanGpio;
+for(let n=1;n<=3;n++)for(const suffix of ['Tx','Rx'])$('canGpio'+n+suffix).addEventListener('change',()=>{canGpioState.dirty=true;canGpioState.message='';renderCanGpio()});
+$('canGpioReset').onclick=resetCanGpioToDefaults;$('canGpioScanBtn').onclick=scanCanGpio;$('canGpioSave').onclick=saveCanGpio;
 new MutationObserver(canGpioVisibility).observe($('panelCanGpio'),{attributes:true,attributeFilter:['class']});
 document.addEventListener('visibilitychange',canGpioVisibility);
 // CAN_GPIO_SETTINGS_END
@@ -3749,6 +3849,7 @@ else if(p==='panelLabSummonHeartbeat')pollDue('summonHb',800,fetchSummonHeartbea
   else if(p==='panelUlc')pollDue('ulc',800,fetchLab,now,force);
   else if(p==='panelResearchCapture')pollDue('research',800,fetchResearchCapture,now,force);
   else if(p==='panelApDriveProfile')pollDue('features',1500,()=>window.__refreshFeatures?.(),now,force);
+  else if(p==='panelOta')pollDue('heartbeat',2500,fetchHeartbeat,now,force);
   return;
  }
  if(currentPage==='home'){
@@ -3805,6 +3906,8 @@ window.addEventListener('blur',rememberViewportScroll);
 document.addEventListener('visibilitychange',()=>{if(document.hidden){invalidateDiagSelection();rememberViewportScroll()}else{setTimeout(restoreViewportScroll,80);forcePoll()}});
 function renderHeartbeatSnapshot(){const s=lastSys;if(!s)return;if(!$('sysHeartbeatCause'))return;$('sysHeartbeatCause').textContent=s.canTaskHeartbeatLastCauseName||'NONE';$('sysHeartbeatAge').textContent=Number(s.canTaskHeartbeatLastCause)>0?(fmtMs(s.canTaskHeartbeatLastAgeAms)+' / '+fmtMs(s.canTaskHeartbeatLastAgeBms)):'—';$('sysHeartbeatCounts').textContent=(s.canTaskHeartbeatTimeoutCountA||0)+' / '+(s.canTaskHeartbeatTimeoutCountB||0)+' / '+(s.canTaskHeartbeatTimeoutCountBoth||0)}
 setInterval(()=>{if(universalBootReady){pollTick(false);renderHeartbeatSnapshot()}},250);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&universalBootReady){if(activePanelId()==='panelOta')lastOk=Date.now();forcePoll();}});
+window.addEventListener('focus',()=>{if(!document.hidden&&universalBootReady&&activePanelId()==='panelOta'){lastOk=Date.now();forcePoll();}});
 </script>
 <script>if(typeof isZh!=="function"){window.isZh=function(){try{return localStorage.getItem('p4canLang')!=='en';}catch(e){return true;}};}</script>
 <!--P4CAN-FEIFAN-JS-START-->
