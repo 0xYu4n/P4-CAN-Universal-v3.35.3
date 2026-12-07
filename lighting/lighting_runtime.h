@@ -18,7 +18,7 @@ struct LightingTemplate {
 };
 struct LightingRuntime {
   uint32_t epoch=0;
-  LightingTemplate stalk, body, vcCtrl;
+  LightingTemplate stalk, body, vcCtrl, vcleftMux1;
   bool vcCtrlBodySeen=false;
   LightingAp1RunPure run={};
   LightingAp1PushPure train={};
@@ -34,7 +34,7 @@ struct LightingRuntime {
   bool strobeReleaseNeeded=false, lastStrobePullSent=false;
   bool lastHornPullSent=false;
   uint8_t rearFogBurstEdges=0;
-  bool rearFogBurstLevel=false, rearFogAsserted=false;
+  bool rearFogBurstLevel=false, rearFogAsserted=false, rearFogContinuousActive=false;
   bool rearFogLampOn=false;
   uint32_t rearFogLampMs=0, lastRearFogEdgeMs=0, lastRearFogAttempt=0;
   uint32_t rearFogRevHoldUntilMs=0, rearFogLastUiZeroMs=0;
@@ -47,10 +47,13 @@ struct LightingRuntime {
   uint32_t rearFogFollowMs=0;
   LightingExtGesturePure ext={};
   LightingCorneringPure cornering={};
-  bool extBody3e9Sent=false, extStalk249Sent=false, lastExtPullSent=false;
+  bool extBody3e9Sent=false, extStalk249Sent=false, vcleft3c2Sent=false, lastExtPullSent=false, lastBodyStrobePullSent=false, lastVcleftPullSent=false;
   bool corneringFollowPending=false, corneringAsserted=false;
   bool frontFogStrobeAsserted=false, frontFogStrobeSent=false;
-  uint32_t lastBodyAttempt=0, lastStalkAttempt=0, strobeConflicts=0;
+  uint32_t lastBodyAttempt=0, lastStalkAttempt=0, lastVcleftAttempt=0, strobeConflicts=0;
+  uint8_t stalkEchoRing[6][4]={};
+  uint32_t stalkEchoMs[6]={};
+  uint8_t stalkEchoHead=0;
 };
 static portMUX_TYPE lightingSettingsMux=portMUX_INITIALIZER_UNLOCKED;
 static LightingRuntime lightingState;
@@ -65,6 +68,7 @@ static uint8_t lightingDoubleFlashCount=0; // 0=off, 2/3/5/7
 static bool lightingLowBeamFollowStrobe=false;
 static bool lightingFrontFogFollowStrobe=false;
 static bool lightingCorneringFog=false;
+static bool lightingFrontFogManual=false;
 static uint32_t lightingTxOk=0,lightingTxFail=0;
 
 static bool lightingApSnapshot(uint32_t now) {
@@ -79,11 +83,12 @@ static bool lightingApSnapshot(uint32_t now) {
 static void lightingSettingsLoad(){
   Preferences p;uint32_t raw=0, ext=0;
   if(p.begin("features",true)){raw=p.getUInt("lighting",0);ext=p.getUInt("lighting_ext",0);p.end();}
-  if((raw&~0x1FFu)==0u&&(raw&0x100u)&&((raw>>1)&3u)<=2u){
+  if((raw&~0x3FFu)==0u&&(raw&0x100u)&&((raw>>1)&3u)<=2u){
     lightingPermission=(raw&1u)!=0;
     lightingBrakeMode=(raw>>1)&3u;
     lightingStrobeGesture=(raw&0x08u)!=0;
-    lightingPilotMode=(raw>>4)&3u;
+    const uint8_t pm=(uint8_t)(((raw>>4)&3u)|((raw&0x200u)?4u:0u));
+    lightingPilotMode=(pm<=4u)?pm:0u;
     lightingReverseRearFog=(raw&0x40u)!=0;
     lightingHornFlash=(raw&0x80u)!=0;
   }
@@ -93,13 +98,14 @@ static void lightingSettingsLoad(){
     lightingLowBeamFollowStrobe=(ext&0x10u)!=0u;
     lightingCorneringFog=(ext&0x20u)!=0u;
     lightingFrontFogFollowStrobe=(ext&0x40u)!=0u;
+    lightingFrontFogManual=(ext&0x80u)!=0u;
   }
 }
-static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow=false){
+static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow=false,bool frontFogManual=false){
   doubleFlashCount=lightingDoubleFlashSanitizePure(doubleFlashCount);
   if(!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
   Preferences p;bool saved=false;
-  const uint32_t value=0x80000000u|(stalklessGesture?0x01u:0u)|(uint32_t(doubleFlashCount)<<1)|(lowBeamFollow?0x10u:0u)|(corneringFog?0x20u:0u)|(frontFogFollow?0x40u:0u);
+  const uint32_t value=0x80000000u|(stalklessGesture?0x01u:0u)|(uint32_t(doubleFlashCount)<<1)|(lowBeamFollow?0x10u:0u)|(corneringFog?0x20u:0u)|(frontFogFollow?0x40u:0u)|(frontFogManual?0x80u:0u);
   if(p.begin("features",false)){
     saved=p.putUInt("lighting_ext",value)==sizeof(uint32_t)&&p.getUInt("lighting_ext",0)==value;
     p.end();
@@ -107,21 +113,22 @@ static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCou
   if(saved){
     portENTER_CRITICAL(&lightingSettingsMux);
     if(!stalklessGesture&&doubleFlashCount==0u){lightingExtGestureResetPure(lightingState.ext);lightingState.ext.releaseNeeded=true;}
-    if(!corneringFog&&lightingCorneringFog){lightingCorneringResetPure(lightingState.cornering);}
+    if(!corneringFog&&lightingCorneringFog&&!frontFogManual){lightingCorneringResetPure(lightingState.cornering);}
     lightingStalklessGesture=stalklessGesture;
     lightingDoubleFlashCount=doubleFlashCount;
     lightingLowBeamFollowStrobe=lowBeamFollow;
     lightingCorneringFog=corneringFog;
     lightingFrontFogFollowStrobe=frontFogFollow;
+    lightingFrontFogManual=frontFogManual;
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
   xSemaphoreGive(canTxBarrierMutex);return saved;
 }
 static bool lightingSettingsSaveAll(bool permission,uint8_t brakeMode,bool strobeGesture,uint8_t pilotMode,bool reverseRearFog,bool hornFlash){
-  if(brakeMode>2u||pilotMode>3u||!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
+  if(brakeMode>2u||pilotMode>4u||!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
   Preferences p;bool saved=false;
   if(p.begin("features",false)){
-    const uint32_t value=0x100u|(permission?1u:0u)|(uint32_t(brakeMode)<<1)|(strobeGesture?0x08u:0u)|(uint32_t(pilotMode)<<4)|(reverseRearFog?0x40u:0u)|(hornFlash?0x80u:0u);
+    const uint32_t value=0x100u|(permission?1u:0u)|(uint32_t(brakeMode)<<1)|(strobeGesture?0x08u:0u)|(uint32_t(pilotMode&3u)<<4)|((pilotMode&4u)?0x200u:0u)|(reverseRearFog?0x40u:0u)|(hornFlash?0x80u:0u);
     saved=p.putUInt("lighting",value)==sizeof(uint32_t)&&p.getUInt("lighting",0)==value;
     p.end();
   }
@@ -130,7 +137,10 @@ static bool lightingSettingsSaveAll(bool permission,uint8_t brakeMode,bool strob
     if(permission!=lightingPermission||!permission){lightingState.run={};lightingState.train={};}
     if(brakeMode!=lightingBrakeMode)lightingDynHighResetPure(lightingState.dynamic);
     if(!strobeGesture&&lightingStrobeGesture)lightingHsTriplePullResetPure(lightingState.hsGesture);
-    if(pilotMode!=lightingPilotMode&&pilotMode!=1u){lightingState.rearFogBurstEdges=0;lightingState.rearFogBurstLevel=false;}
+    if(pilotMode!=lightingPilotMode){
+      if(pilotMode!=1u){lightingState.rearFogBurstEdges=0;lightingState.rearFogBurstLevel=false;}
+      if(pilotMode!=4u){lightingState.rearFogContinuousActive=false;}
+    }
     if(!hornFlash&&lightingHornFlash){
       if(lightingState.horn.active&&lightingState.horn.pull)lightingState.horn.releaseNeeded=true;
       lightingState.horn.active=false;lightingState.horn.pull=false;lightingState.horn.burstEdgesLeft=0u;
@@ -181,9 +191,15 @@ static bool lightingSetStrobeActive(bool active){
 static bool lightingTriggerRearFogBurst(){
   if(!P4_LIGHTING_BODY_TX_SUPPORTED())return false;
   portENTER_CRITICAL(&lightingSettingsMux);
-  lightingState.rearFogBurstEdges=LIGHTING_REAR_FOG_FLASHES*2u;
-  lightingState.rearFogBurstLevel=false;
-  lightingState.lastRearFogEdgeMs=0u;
+  if(lightingPilotMode==4u){
+    lightingState.rearFogContinuousActive=!lightingState.rearFogContinuousActive;
+    lightingState.rearFogBurstLevel=false;
+    lightingState.lastRearFogEdgeMs=0u;
+  }else{
+    lightingState.rearFogBurstEdges=LIGHTING_REAR_FOG_FLASHES*2u;
+    lightingState.rearFogBurstLevel=false;
+    lightingState.lastRearFogEdgeMs=0u;
+  }
   portEXIT_CRITICAL(&lightingSettingsMux);
   return true;
 }
@@ -262,8 +278,12 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
           lightingHornFlashObservePure(s.horn,lightingHornFlash,hornPressed,true,ms);
         }
         bool hbMux1=false;
-        const bool hbPressed=lightingVcleftHighBeamBtnPure(data,dlc,hbMux1);
-        if(hbMux1){
+        const bool hbPressedRaw=lightingVcleftHighBeamBtnPure(data,dlc,hbMux1);
+        const bool vcEcho=hbMux1&&s.vcleftMux1.sent&&lightingAgeOkPure(ms,s.vcleftMux1.sentMs,199u)&&
+            memcmp(data,s.vcleftMux1.last,8)==0;
+        if(hbMux1&&!vcEcho){
+          s.vcleftMux1.valid=true;s.vcleftMux1.ms=ms;s.vcleftMux1.dlc=8;memcpy(s.vcleftMux1.data,data,8);
+          const bool hbPressed=hbPressedRaw;
           const bool wasHbPressed=s.ext.pressed;
           lightingExtGestureFeedPure(s.ext,lightingStalklessGesture,lightingDoubleFlashCount,hbPressed,ms);
           if(activeTurnSignalVariant!=TURN_SIGNAL_STALK){
@@ -283,11 +303,33 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
             }
           }
         }
-        if(lightingPilotMode==1u&&lightingRearFogGesturePure(data,true)){
-          if(s.rearFogBurstEdges==0u){
-            s.rearFogBurstEdges=LIGHTING_REAR_FOG_FLASHES*2u;
-            s.rearFogBurstLevel=false;
-            s.lastRearFogEdgeMs=0u;
+        if(lightingPilotMode==1u){
+          if(lightingRearFogGesturePure(data,true)){
+            if(s.rearFogBurstEdges==0u){
+              s.rearFogBurstEdges=LIGHTING_REAR_FOG_FLASHES*2u;
+              s.rearFogBurstLevel=false;
+              s.lastRearFogEdgeMs=0u;
+            }
+          }else if(lightingRearFogCancelGesturePure(data,true)){
+            if(s.rearFogBurstEdges>0u){
+              s.rearFogBurstEdges=0u;
+              s.rearFogBurstLevel=false;
+              s.lastRearFogEdgeMs=0u;
+            }
+          }
+        }else if(lightingPilotMode==4u){
+          if(lightingRearFogGesturePure(data,true)){
+            if(!s.rearFogContinuousActive){
+              s.rearFogContinuousActive=true;
+              s.rearFogBurstLevel=false;
+              s.lastRearFogEdgeMs=0u;
+            }
+          }else if(lightingRearFogCancelGesturePure(data,true)){
+            if(s.rearFogContinuousActive){
+              s.rearFogContinuousActive=false;
+              s.rearFogBurstLevel=false;
+              s.lastRearFogEdgeMs=0u;
+            }
           }
         }
       }
@@ -295,8 +337,16 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
     if((id==0x249u&&dlc==4u)||(id==0x3e9u&&dlc==8u)){
       auto &t=id==0x249u?s.stalk:s.body;
       const bool stalk=id==0x249u;
-      const bool echo=t.sent&&lightingAgeOkPure(ms,t.sentMs,stalk?699u:199u)&&
-        (stalk?((data[1]&0xf0u)==(t.last[1]&0xf0u)&&memcmp(data+2,t.last+2,2)==0):memcmp(data,t.last,6)==0);
+      bool echo=false;
+      if(stalk){
+        for(uint8_t ei=0;ei<6u;++ei){
+          if(s.stalkEchoMs[ei]!=0u&&lightingAgeOkPure(ms,s.stalkEchoMs[ei],699u)&&memcmp(data,s.stalkEchoRing[ei],4)==0){
+            echo=true;break;
+          }
+        }
+      }else{
+        echo=t.sent&&lightingAgeOkPure(ms,t.sentMs,199u)&&memcmp(data,t.last,6)==0;
+      }
       const bool checksum=stalk?data[0]==leftStalkChecksumPure(data,data[1]&15u):data[7]==teslaAdditiveChecksumPure(0x3e9u,data);
       if(!echo&&checksum){
         t.valid=true;t.ms=ms;memcpy(t.data,data,dlc);
@@ -350,6 +400,8 @@ static void lightingService(){
   CanFrame stalkOut={};stalkOut.bus=P4_BODY;bool sendStalk=false;
   enum StalkTxTarget:uint8_t{STALK_NONE=0,STALK_AP1,STALK_STROBE,STALK_STROBE_REL,STALK_HORN,STALK_HORN_REL,STALK_EXT,STALK_EXT_REL} stalkTarget=STALK_NONE;
   CanFrame bodyOut={};bodyOut.bus=P4_BODY;bool sendBody=false;
+  CanFrame vcleftOut={};vcleftOut.bus=P4_BODY;bool sendVcleft=false;
+  bool vcleftNextSent=false,vcleftNextPull=false;
   CanFrame fogOut={};fogOut.bus=P4_BODY;bool sendFog=false;
   uint8_t stalkCounter=0,bodyCounter=0;
   bool requested=false,wantRearFogOn=false,isBurstEdge=false,horn3e9Next=false,fogHoldOffStep=false;
@@ -360,13 +412,13 @@ static void lightingService(){
   if(s.epoch!=epoch){s=LightingRuntime{};s.epoch=epoch;}
   if(!transport){
     s.run={};s.train={};s.dynamic={};s.dynSent=false;s.horn3e9Sent=false;
-    s.extBody3e9Sent=false;s.extStalk249Sent=false;
+    s.extBody3e9Sent=false;s.extStalk249Sent=false;s.vcleft3c2Sent=false;s.lastVcleftPullSent=false;
     lightingHs2ResetPure(s.hs2);s.strobeReleaseNeeded=false;
     lightingHornFlashResetPure(s.horn);
     lightingExtGestureResetPure(s.ext);
     lightingCorneringResetPure(s.cornering);s.corneringFollowPending=false;s.corneringAsserted=false;
     s.frontFogStrobeAsserted=false;s.frontFogStrobeSent=false;
-    s.rearFogBurstEdges=0u;s.rearFogBurstLevel=false;s.rearFogAsserted=false;
+    s.rearFogBurstEdges=0u;s.rearFogBurstLevel=false;s.rearFogContinuousActive=false;s.rearFogAsserted=false;
     s.rearFogWeAsserted=false;s.rearFogRevHoldUntilMs=0u;s.rearFogUiZeroPending=false;
     s.rearFogHoldOffLeft=0u;s.rearFogTurnOffTries=0u;
   } else {
@@ -380,6 +432,8 @@ static void lightingService(){
     const bool extDoubleBurst=s.ext.doubleBurstEdgesLeft>0u;
     const bool ext249Active=isStalkCar&&(extHoldStrobe||extDoubleBurst);
     const bool hornOwns249=isStalkCar&&(hornActiveNow||s.horn.releaseNeeded);
+    // 单周期仅推进一次 HS2 爆闪相位，确保 0x249 / 0x3E9 / 0x3C2 / 0x273 完全同相，避免交替闪烁
+    const bool hs2Level=s.hs2.armed?lightingHs2LevelPure(s.hs2,now):false;
     LightingBrakeSignalPure a={},b={};
     if(s.brakeSeen[0]&&lightingAgeOkPure(now,s.brakeMs[0],300u))a=s.brake[0];
     if(s.brakeSeen[1]&&lightingAgeOkPure(now,s.brakeMs[1],300u))b=s.brake[1];
@@ -406,7 +460,7 @@ static void lightingService(){
     // A) 0x249 左拨杆通路（爆闪 / 扩展手势 / 喇叭闪灯 / AP 远光补推）
     if(owner249==LIGHTING_249_OWNER_STROBE&&stalkReady){
       if(strobeActive){
-        const bool pullLevel=lightingHs2LevelPure(s.hs2,now);
+        const bool pullLevel=hs2Level;
         const bool flipped=(pullLevel!=s.lastStrobePullSent);
         if(flipped||uint32_t(now-s.lastStalkAttempt)>=20u){
           sendStalk=true;stalkTarget=STALK_STROBE;stalkOut.can_id=0x249u;stalkOut.can_dlc=4;memcpy(stalkOut.data,s.stalk.data,4);
@@ -464,18 +518,18 @@ static void lightingService(){
     // B) 0x3E9 车身通路（AP 远光 / 无拨杆远光爆闪与长按 / 近光跟随爆闪 / 动态刹车灯）
     bool bodyStrobeActive=false,bodyStrobeLevel=false;
     if(!isStalkCar){
-      if(s.hs2.armed){bodyStrobeActive=true;bodyStrobeLevel=lightingHs2LevelPure(s.hs2,now);}
+      if(s.hs2.armed){bodyStrobeActive=true;bodyStrobeLevel=hs2Level;}
       else if(extHoldStrobe){bodyStrobeActive=true;bodyStrobeLevel=s.ext.holdStrobePull;}
       else if(extDoubleBurst){bodyStrobeActive=true;bodyStrobeLevel=s.ext.doubleBurstPull;}
       else if(hornActiveNow){bodyStrobeActive=true;bodyStrobeLevel=hornPullLevel;}
     }else if(lightingLowBeamFollowStrobe){
-      if(s.hs2.armed){bodyStrobeActive=true;bodyStrobeLevel=lightingHs2LevelPure(s.hs2,now);}
+      if(s.hs2.armed){bodyStrobeActive=true;bodyStrobeLevel=hs2Level;}
       else if(extHoldStrobe){bodyStrobeActive=true;bodyStrobeLevel=s.ext.holdStrobePull;}
       else if(extDoubleBurst){bodyStrobeActive=true;bodyStrobeLevel=s.ext.doubleBurstPull;}
       else if(hornActiveNow){bodyStrobeActive=true;bodyStrobeLevel=hornPullLevel;}
     }
     const bool bodyReleaseNow=(!bodyStrobeActive&&(s.extBody3e9Sent||s.horn3e9Sent||(!isStalkCar&&(s.strobeReleaseNeeded||s.ext.releaseNeeded||s.horn.releaseNeeded))));
-    const bool bodyFlipped=(bodyStrobeActive&&(bodyStrobeLevel!=s.lastExtPullSent));
+    const bool bodyFlipped=(bodyStrobeActive&&(bodyStrobeLevel!=s.lastBodyStrobePullSent||!s.extBody3e9Sent));
     if(s.body.valid&&lightingAgeOkPure(now,s.body.ms,3000u)&&(bodyFlipped||bodyReleaseNow||uint32_t(now-s.lastBodyAttempt)>=20u)&&
        (beam||requested||s.dynSent||bodyStrobeActive||bodyReleaseNow)){
       sendBody=true;bodyOut.can_id=0x3e9u;bodyOut.can_dlc=8;memcpy(bodyOut.data,s.body.data,8);
@@ -483,7 +537,7 @@ static void lightingService(){
       if(bodyStrobeActive){
         lightingApplyStrobeDecision3E9Pure(bodyOut.data,bodyStrobeLevel,lightingLowBeamFollowStrobe);
         extBodyNext=true;horn3e9Next=hornActiveNow;
-        s.lastExtPullSent=bodyStrobeLevel;
+        s.lastBodyStrobePullSent=bodyStrobeLevel;
         s.horn.releaseNeeded=false;s.strobeReleaseNeeded=false;s.ext.releaseNeeded=false;
       }else if(beam){
         lightingApplyApForcedHighBeamPure(bodyOut.data,true,true);
@@ -496,6 +550,24 @@ static void lightingService(){
       }
       bodyCounter=(s.body.counter+1u)&15u;bodyOut.data[6]=(bodyOut.data[6]&15u)|(bodyCounter<<4);
       bodyOut.data[7]=teslaAdditiveChecksumPure(0x3e9u,bodyOut.data);s.lastBodyAttempt=now;
+    }
+
+    // B2) 无拨杆车型 0x3C2 VCLEFT_switchStatus MUX1 高光按键注入（支持日间/非AP远光闪灯、爆闪、双按与长按锁存）
+    if(!isStalkCar&&!blinkerBusy&&s.vcleftMux1.valid&&lightingAgeOkPure(now,s.vcleftMux1.ms,1500u)){
+      const bool vcWantOn=bodyStrobeActive?bodyStrobeLevel:s.ext.latchedHighBeam;
+      const bool vcActive=bodyStrobeActive||s.ext.latchedHighBeam;
+      const bool vcRelease=(!vcActive&&s.vcleft3c2Sent);
+      const bool vcFlipped=(vcActive&&(vcWantOn!=s.lastVcleftPullSent||!s.vcleft3c2Sent));
+      if((vcActive||vcRelease)&&(vcFlipped||uint32_t(now-s.lastVcleftAttempt)>=20u)){
+        sendVcleft=true;vcleftOut.can_id=LIGHTING_ID_VCLEFT_SWITCH;vcleftOut.can_dlc=8;
+        memcpy(vcleftOut.data,s.vcleftMux1.data,8);
+        vcleftOut.data[LIGHTING_3C2_D5]=(uint8_t)((vcleftOut.data[LIGHTING_3C2_D5]&LIGHTING_3C2_HIGH_BEAM_CLEAR_MASK)|
+            (vcWantOn?LIGHTING_3C2_HIGH_BEAM_SET:0x00u));
+        if(lightingLowBeamFollowStrobe&&bodyStrobeActive&&vcWantOn){
+          vcleftOut.data[LIGHTING_3C2_D6]=(uint8_t)(vcleftOut.data[LIGHTING_3C2_D6]|LIGHTING_3C2_BOTH_LAMPS_MASK);
+        }
+        vcleftNextSent=vcActive;vcleftNextPull=vcWantOn;s.lastVcleftAttempt=now;
+      }
     }
 
     // C) 0x273 前后雾灯融合随动通路（后雾灯领航 + 倒车后雾灯 + 转向辅助前雾灯）
@@ -511,10 +583,11 @@ static void lightingService(){
       const bool steadyDemand=reverseDemand||lightingPilotMode==3u;
       const bool fogFbFresh=lightingAgeOkPure(now,s.rearFogLampMs,1500u);
       bool send273=false;
-      if(s.rearFogBurstEdges>0u){
+      const bool continuousBurst=(lightingPilotMode==4u&&s.rearFogContinuousActive);
+      if(s.rearFogBurstEdges>0u||continuousBurst){
         s.rearFogUiZeroPending=false;s.rearFogHoldOffLeft=0u;
         if(s.lastRearFogEdgeMs==0u||uint32_t(now-s.lastRearFogEdgeMs)>=LIGHTING_REAR_FOG_HALF_PERIOD_MS){
-          wantRearFogOn=(s.rearFogBurstEdges%2u)==0u;
+          wantRearFogOn=continuousBurst?(s.lastRearFogEdgeMs==0u?!s.rearFogBurstLevel:!s.rearFogBurstLevel):((s.rearFogBurstEdges%2u)==0u);
           send273=true;isBurstEdge=true;
         }else if(uint32_t(now-s.lastRearFogAttempt)>=40u){
           wantRearFogOn=s.rearFogBurstLevel;
@@ -566,10 +639,10 @@ static void lightingService(){
         }
       }
 
-      // 转向辅助照明 & 前雾灯跟随爆闪（0x273 d0 bit3）
+      // 转向辅助照明 & 前雾灯手动开关 & 前雾灯跟随爆闪（0x273 d0 bit3）
       bool fogFollowActive=false,fogFollowLevel=false;
       if(lightingFrontFogFollowStrobe){
-        if(s.hs2.armed){fogFollowActive=true;fogFollowLevel=lightingHs2LevelPure(s.hs2,now);}
+        if(s.hs2.armed){fogFollowActive=true;fogFollowLevel=hs2Level;}
         else if(extHoldStrobe){fogFollowActive=true;fogFollowLevel=s.ext.holdStrobePull;}
         else if(extDoubleBurst){fogFollowActive=true;fogFollowLevel=s.ext.doubleBurstPull;}
         else if(hornActiveNow){fogFollowActive=true;fogFollowLevel=hornPullLevel;}
@@ -578,17 +651,19 @@ static void lightingService(){
       const bool steerFresh=bodySnap.valid129&&lightingAgeOkPure(now,bodySnap.last129Ms,1000u);
       const bool turn3F5=bodySnap.valid3F5&&lightingAgeOkPure(now,bodySnap.last3F5Ms,1000u)&&(bodySnap.turnLeftOn||bodySnap.turnRightOn)&&!bodySnap.hazardOn;
       const bool cornerDemand=lightingCorneringWantPure(s.cornering,lightingCorneringFog,blinkerBusy||turn3F5,bodySnap.steeringDeciDeg,steerFresh,notParked,speedValid?speed:0);
+      const bool frontFogSteadyDemand=lightingFrontFogManual||cornerDemand;
       const bool frontFogFbFresh=lightingAgeOkPure(now,s.cornering.lampMs,1500u);
       if(fogFollowActive){
-        if((fogFollowLevel!=s.frontFogStrobeAsserted&&uint32_t(now-s.lastRearFogAttempt)>=40u)||
-           (!s.frontFogStrobeSent&&uint32_t(now-s.lastRearFogAttempt)>=20u)){
+        if((fogFollowLevel!=s.frontFogStrobeAsserted&&uint32_t(now-s.lastRearFogAttempt)>=10u)||
+           (!s.frontFogStrobeSent&&uint32_t(now-s.lastRearFogAttempt)>=10u)||
+           uint32_t(now-s.lastRearFogAttempt)>=40u){
           wantFrontFogOn=fogFollowLevel;touchFrontFog=true;send273=true;frontFogStrobeStep=true;
         }
       }else if(s.frontFogStrobeSent){
-        if(uint32_t(now-s.lastRearFogAttempt)>=20u){
-          wantFrontFogOn=cornerDemand;touchFrontFog=true;send273=true;frontFogStrobeRelease=true;
+        if(uint32_t(now-s.lastRearFogAttempt)>=10u){
+          wantFrontFogOn=frontFogSteadyDemand;touchFrontFog=true;send273=true;frontFogStrobeRelease=true;
         }
-      }else if(cornerDemand){
+      }else if(frontFogSteadyDemand){
         s.cornering.holdOffLeft=0u;
         if(s.corneringFollowPending){
           s.corneringFollowPending=false;
@@ -618,7 +693,7 @@ static void lightingService(){
         sendFog=true;
         fogOut.can_id=LIGHTING_ID_VEHICLE_CONTROL;fogOut.can_dlc=s.vcCtrl.dlc>=3u?s.vcCtrl.dlc:8u;
         memcpy(fogOut.data,s.vcCtrl.data,8);
-        if(s.rearFogBurstEdges>0u||steadyDemand||lightingPilotMode==2u||s.rearFogWeAsserted||s.rearFogAsserted||fogHoldOffStep){
+        if(s.rearFogBurstEdges>0u||continuousBurst||steadyDemand||lightingPilotMode==2u||s.rearFogWeAsserted||s.rearFogAsserted||fogHoldOffStep){
           fogOut.data[LIGHTING_273_D2]=wantRearFogOn
             ?(uint8_t)(fogOut.data[LIGHTING_273_D2]|LIGHTING_273_REAR_FOG_MASK)
             :(uint8_t)(fogOut.data[LIGHTING_273_D2]&~LIGHTING_273_REAR_FOG_MASK);
@@ -643,12 +718,25 @@ static void lightingService(){
     }else lightingTxFail++;
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
+  if(sendVcleft){
+    const esp_err_t result=p4CanSendFrame(&vcleftOut);
+    portENTER_CRITICAL(&lightingSettingsMux);
+    if(result==ESP_OK){
+      lightingTxOk++;
+      s.vcleftMux1.sent=true;s.vcleftMux1.sentMs=now;memcpy(s.vcleftMux1.last,vcleftOut.data,8);
+      s.vcleft3c2Sent=vcleftNextSent;s.lastVcleftPullSent=vcleftNextPull;
+    }else lightingTxFail++;
+    portEXIT_CRITICAL(&lightingSettingsMux);
+  }
   if(sendStalk){
     const esp_err_t result=p4CanSendFrame(&stalkOut);
     portENTER_CRITICAL(&lightingSettingsMux);
     if(result==ESP_OK){
       lightingTxOk++;
       s.stalk.counter=stalkCounter;s.stalk.sent=true;s.stalk.sentMs=now;memcpy(s.stalk.last,stalkOut.data,stalkOut.can_dlc);
+      memcpy(s.stalkEchoRing[s.stalkEchoHead],stalkOut.data,4);
+      s.stalkEchoMs[s.stalkEchoHead]=now?now:1u;
+      s.stalkEchoHead=(uint8_t)((s.stalkEchoHead+1u)%6u);
       if(stalkTarget==STALK_AP1)lightingAp1PushSentPure(s.train);
       else if(stalkTarget==STALK_STROBE_REL)s.strobeReleaseNeeded=false;
       else if(stalkTarget==STALK_HORN_REL)s.horn.releaseNeeded=false;
@@ -682,8 +770,8 @@ static void lightingService(){
           }
         }
       }
-      if(isBurstEdge&&s.rearFogBurstEdges>0u){
-        s.rearFogBurstEdges--;
+      if(isBurstEdge){
+        if(s.rearFogBurstEdges>0u)s.rearFogBurstEdges--;
         s.rearFogBurstLevel=wantRearFogOn;
         s.lastRearFogEdgeMs=now;
       }else if(fogHoldOffStep){

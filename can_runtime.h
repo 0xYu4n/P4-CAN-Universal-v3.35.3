@@ -376,11 +376,11 @@ static void p4CanDrainExtra() {
     gearHintDisplayObserveRaw(frame.bus,frame.can_id&0x1fffffffUL,frame.can_dlc,(frame.can_id&0x80000000UL)!=0,(frame.can_id&0x40000000UL)!=0,frame.data);
     if ((frame.can_id & 0xc0000000UL) != 0) continue;
     preheatRuntimeIngestPhysical(frame.bus, frame.can_id, frame.can_dlc, frame.data);
-    linkWatchObserve((uint16_t)(frame.can_id & 0x7FFUL), (uint32_t)millis());
     const uint32_t fsdEpoch=canTxEpochSnapshot(), fsdMs=(uint32_t)millis();
     feifanBatteryObserve(2, (uint16_t)(frame.can_id & 0x7FFUL), frame.can_dlc, frame.data, fsdMs);
-    feifanBodyObserve(activeProfileIsYl() ? P4_BODY : frame.bus, (uint16_t)(frame.can_id & 0x7FFUL), frame.can_dlc, frame.data, fsdMs);
+    feifanBodyObserve(frame.bus, (uint16_t)(frame.can_id & 0x7FFUL), frame.can_dlc, frame.data, fsdMs);
     lightingObserve(frame.bus,(uint16_t)(frame.can_id&0x1fffffffUL),frame.can_dlc,frame.data,fsdEpoch,fsdMs);
+    if (activeProfileIsYl() && !canUsbPassive()) feifanS3Observe(P4_BODY, (uint16_t)(frame.can_id & 0x7FFUL), frame.data, frame.can_dlc);
     if (activeProfileIsYl()) seatMemoryObserve(P4_BODY, frame.can_id & 0x7FFu, frame.can_dlc, frame.data, fsdMs);
     feifanServiceObserve(frame.can_id&0x1fffffffUL,frame.data,frame.can_dlc);
     fsdSettingsObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
@@ -520,13 +520,12 @@ static void canTaskNativeA(void* arg) {
       canRxObserve(CAN_RX_BUS_PARTY, frameNow);
       if ((rxf.can_id & 0xc0000000UL) == 0)
         preheatRuntimeIngestPhysical(rxf.bus, rxf.can_id, rxf.can_dlc, rxf.data);
-      if ((rxf.can_id & 0xc0000000UL) == 0)
-        linkWatchObserve((uint16_t)(rxf.can_id & 0x7FFUL), frameNow);
       if((rxf.can_id&0xc0000000UL)==0){
         feifanBatteryObserve(0, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
         feifanBodyObserve(activeCanAIsBody() ? P4_BODY : (uint8_t)rxf.bus, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
         lightingObserve(rxf.bus,(uint16_t)(rxf.can_id&0x1fffffffUL),rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
         feifanServiceObserve(rxf.can_id&0x1fffffffUL,rxf.data,rxf.can_dlc);
+        if (activeCanAIsBody() && !canUsbPassive()) feifanS3Observe(P4_BODY, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.data, rxf.can_dlc);
         fsdSettingsObserve(rxf.bus,rxf.can_id,rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
         fsdSettingsExtra(rxf,countryRxEpoch,prefetchedRxMs[bi]);
       }
@@ -736,7 +735,7 @@ static void canTaskTwai(void* arg) {
       if(!f.extd && !f.rtr) lightingObserve(p4CanBusB(),(uint16_t)f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       if(!f.extd && !f.rtr) feifanBatteryObserve(1,(uint16_t)f.identifier,f.data_length_code,f.data,stockRxMs);
       if(!f.extd && !f.rtr) feifanBodyObserve(p4CanBusB(),(uint16_t)f.identifier,f.data_length_code,f.data,stockRxMs);
-      if(!f.extd && !f.rtr) feifanS3Observe((uint16_t)f.identifier,f.data,f.data_length_code);
+      if(!f.extd && !f.rtr) feifanS3Observe(P4_CHASSIS, (uint16_t)f.identifier, f.data, f.data_length_code);
       if(!f.extd && !f.rtr) chinaRestoreEcho(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       if(!f.extd && !f.rtr) fsdSettingsObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       // Keep the supervisor heartbeat alive even under sustained CAN B traffic.
@@ -751,10 +750,9 @@ static void canTaskTwai(void* arg) {
       }
       lastCanBFrameMs = frameNow;
       canRxObserve(CAN_RX_BUS_VH, frameNow);
+      feifanEapNrObserveBusActivity();
       if (!f.extd && !f.rtr)
         preheatRuntimeIngestPhysical(p4CanBusB(), f.identifier, f.data_length_code, f.data);
-      if (!f.extd && !f.rtr)
-        linkWatchObserve((uint16_t)f.identifier, (uint32_t)millis());
       // Only standard 11-bit DATA frames may reach Tesla decoders or TX paths.
       if (!canUsbPassive() && !f.extd && !f.rtr && f.data_length_code <= 8 && f.identifier <= 0x7ff) {
         canTxMarkFresh(CAN_TX_FRESH_VH);
@@ -811,6 +809,15 @@ static void canTaskTwai(void* arg) {
         case 0x238:
           if (f.data_length_code >= 5) handleRoadContext238(f.data, f.data_length_code);
           countryOverrideObserve238CanB(f, countryRxEpoch);
+          break;
+        case 0x309:
+          summonRangeObserve309(f, countryRxEpoch, stockRxMs);
+          break;
+        case 0x3DB:
+          summonRangeObserve3DBAndFollow(f, countryRxEpoch, stockRxMs);
+          break;
+        case 0x3DC:
+          summonRangeObserve3DC(f);
           break;
         case 0x7FF:
           countryOverrideObserve7ffCanB(f, countryRxEpoch);
@@ -886,9 +893,9 @@ static void canTaskTwai(void* arg) {
     // TX queue. TSL9 input assistance is intentionally lower priority.
     continuousApService(ContApRoute::ChassisB);
     tsl9InputServiceCanB();
-    // TLSSC 免重启：上电窗口内的 0x331 补发（10 Hz，60 s 或补到上限即停）。
-    feifanEapNrTick();
+    // TLSSC 免重启已升级为独立高优 FreeRTOS 任务 feifanEapNrTask（即时抢占补发）
     const uint32_t captureNow = (uint32_t)millis();
+    summonRangeServiceTick(captureNow, countryRxEpoch);
     researchCaptureTick(captureNow);
     driverMonitorCaptureTick(captureNow);
     const uint32_t queueNow = (uint32_t)millis();

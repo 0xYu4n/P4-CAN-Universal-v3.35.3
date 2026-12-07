@@ -16,7 +16,7 @@ static void httpLightingStats(){
   const bool reverseRearFog=lightingReverseRearFog;
   const bool hornFlash=lightingHornFlash;
   const bool hornActive=lightingState.horn.active;
-  const bool rearFogBurstActive=lightingState.rearFogBurstEdges>0u;
+  const bool rearFogBurstActive=lightingState.rearFogBurstEdges>0u||(lightingPilotMode==4u&&lightingState.rearFogContinuousActive);
   const bool rearFogLampOn=lightingState.rearFogLampOn&&lightingAgeOkPure(now,lightingState.rearFogLampMs,2000u);
   const bool rearFogTemplateReady=lightingState.vcCtrl.valid;
   const bool highBeamTemplateReady=lightingState.stalk.valid&&lightingAgeOkPure(now,lightingState.stalk.ms,1000u);
@@ -26,6 +26,7 @@ static void httpLightingStats(){
   const bool lowBeamFollow=lightingLowBeamFollowStrobe;
   const bool frontFogFollow=lightingFrontFogFollowStrobe;
   const bool corneringFog=lightingCorneringFog;
+  const bool frontFogManual=lightingFrontFogManual;
   const bool extLatched=lightingState.ext.latchedHighBeam;
   const bool extHoldStrobe=lightingState.ext.holdStrobeActive;
   const bool corneringActive=lightingState.cornering.active;
@@ -51,6 +52,7 @@ static void httpLightingStats(){
   jw.boolean("lowBeamFollow",lowBeamFollow);
   jw.boolean("frontFogFollow",frontFogFollow);
   jw.boolean("corneringFog",corneringFog);
+  jw.boolean("frontFogManual",frontFogManual);
   jw.boolean("extLatched",extLatched);
   jw.boolean("extHoldStrobe",extHoldStrobe);
   jw.boolean("corneringActive",corneringActive);
@@ -70,6 +72,7 @@ static void httpLightingUpdate(){
   bool lowBeamFollow=lightingLowBeamFollowStrobe;
   bool frontFogFollow=lightingFrontFogFollowStrobe;
   bool corneringFog=lightingCorneringFog;
+  bool frontFogManual=lightingFrontFogManual;
   portEXIT_CRITICAL(&lightingSettingsMux);
   const bool hasAp=server.hasArg("apForcedHighBeam");
   const bool hasBrake=server.hasArg("dynamicBrakeMode");
@@ -84,8 +87,9 @@ static void httpLightingUpdate(){
   const bool hasLowBeamFollow=server.hasArg("lowBeamFollow");
   const bool hasFrontFogFollow=server.hasArg("frontFogFollow");
   const bool hasCorneringFog=server.hasArg("corneringFog");
+  const bool hasFrontFogManual=server.hasArg("frontFogManual");
   if(!hasAp&&!hasBrake&&!hasStrobeGesture&&!hasStrobeActive&&!hasPilotMode&&!hasRevFog&&!hasHornFlash&&!hasBurst&&
-     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog){
+     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog&&!hasFrontFogManual){
     server.send(400,"application/json","{\"error\":\"no-setting\"}");return;
   }
   if(hasAp&&!lightingHttpBool("apForcedHighBeam",permission)){server.send(400,"application/json","{\"error\":\"invalid-permission\"}");return;}
@@ -99,7 +103,7 @@ static void httpLightingUpdate(){
   if(hasStrobeActive&&!lightingHttpBool("strobeActive",strobeActiveReq)){server.send(400,"application/json","{\"error\":\"invalid-strobe-active\"}");return;}
   if(hasPilotMode){
     const String value=server.arg("pilotMode");
-    if(value!="0"&&value!="1"&&value!="2"&&value!="3"){server.send(400,"application/json","{\"error\":\"invalid-pilot-mode\"}");return;}
+    if(value!="0"&&value!="1"&&value!="2"&&value!="3"&&value!="4"){server.send(400,"application/json","{\"error\":\"invalid-pilot-mode\"}");return;}
     pilotMode=(uint8_t)value.toInt();
   }
   if(hasRevFog&&!lightingHttpBool("reverseRearFog",reverseRearFog)){server.send(400,"application/json","{\"error\":\"invalid-reverse-rear-fog\"}");return;}
@@ -114,16 +118,17 @@ static void httpLightingUpdate(){
   if(hasLowBeamFollow&&!lightingHttpBool("lowBeamFollow",lowBeamFollow)){server.send(400,"application/json","{\"error\":\"invalid-low-beam-follow\"}");return;}
   if(hasFrontFogFollow&&!lightingHttpBool("frontFogFollow",frontFogFollow)){server.send(400,"application/json","{\"error\":\"invalid-front-fog-follow\"}");return;}
   if(hasCorneringFog&&!lightingHttpBool("corneringFog",corneringFog)){server.send(400,"application/json","{\"error\":\"invalid-cornering-fog\"}");return;}
+  if(hasFrontFogManual&&!lightingHttpBool("frontFogManual",frontFogManual)){server.send(400,"application/json","{\"error\":\"invalid-front-fog-manual\"}");return;}
   bool burstReq=false;
   if(hasBurst&&!lightingHttpBool("rearFogBurst",burstReq)){server.send(400,"application/json","{\"error\":\"invalid-rear-fog-burst\"}");return;}
-  if((hasAp&&permission&&!P4_LIGHTING_BODY_TX_SUPPORTED())||((hasStrobeGesture||hasStrobeActive||hasPilotMode||hasRevFog||hasHornFlash||hasBurst||hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasFrontFogFollow||hasCorneringFog)&&!P4_LIGHTING_BODY_TX_SUPPORTED())){
+  if((hasAp&&permission&&!P4_LIGHTING_BODY_TX_SUPPORTED())||((hasStrobeGesture||hasStrobeActive||hasPilotMode||hasRevFog||hasHornFlash||hasBurst||hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasFrontFogFollow||hasCorneringFog||hasFrontFogManual)&&!P4_LIGHTING_BODY_TX_SUPPORTED())){
     server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;
   }
   if(hasAp||hasBrake||hasStrobeGesture||hasPilotMode||hasRevFog||hasHornFlash){
     if(!lightingSettingsSaveAll(permission,mode,strobeGesture,pilotMode,reverseRearFog,hornFlash)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}
   }
-  if(hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasFrontFogFollow||hasCorneringFog){
-    if(!lightingExtSettingsSave(stalklessGesture,doubleFlashCount,lowBeamFollow,corneringFog,frontFogFollow)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}
+  if(hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasFrontFogFollow||hasCorneringFog||hasFrontFogManual){
+    if(!lightingExtSettingsSave(stalklessGesture,doubleFlashCount,lowBeamFollow,corneringFog,frontFogFollow,frontFogManual)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}
   }
   if(hasStrobeActive&&!lightingSetStrobeActive(strobeActiveReq)){
     server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;
@@ -145,7 +150,7 @@ static String lightingConfigJson(){
   const bool reverseRearFog=lightingReverseRearFog;
   const bool hornFlash=lightingHornFlash;
   const bool hornActive=lightingState.horn.active;
-  const bool rearFogBurstActive=lightingState.rearFogBurstEdges>0u;
+  const bool rearFogBurstActive=lightingState.rearFogBurstEdges>0u||(lightingPilotMode==4u&&lightingState.rearFogContinuousActive);
   const bool rearFogLampOn=lightingState.rearFogLampOn&&lightingAgeOkPure(now,lightingState.rearFogLampMs,2000u);
   const bool rearFogTemplateReady=lightingState.vcCtrl.valid;
   const bool highBeamTemplateReady=lightingState.stalk.valid&&lightingAgeOkPure(now,lightingState.stalk.ms,1000u);

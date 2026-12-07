@@ -127,26 +127,24 @@ static inline void feifanBodyObserve(uint8_t bus, uint16_t id, uint8_t dlc,
     return;
   }
 
-  if (bus != P4_PARTY && id == 0x219u && dlc >= 5u) {
+  if ((bus == P4_CHASSIS || bus == P4_BODY) && id == 0x219u && dlc >= 5u) {
     const uint8_t loc = data[4] & 0x07u;
-    const uint8_t idx = data[0] & 0x03u;
-    const uint8_t w = (loc < 4u) ? loc : idx;
     const uint8_t pr = data[1];
     const uint8_t tr = data[2];
     const uint8_t vb = data[3];
-    if (w < 4u && (pr > 0u && pr < 0xFFu)) {
+    if (loc < 4u && (pr > 0u && pr < 0xFFu)) {
       portENTER_CRITICAL(&ffBodyMux);
       ffBodyState.valid31F = true;
       ffBodyState.last31FMs = stamp;
-      ffBodyState.canTpmsKpa[w] = (uint16_t)pr * 25u;
-      if (tr < 0xFFu) ffBodyState.canTpmsTempC[w] = (int16_t)tr - 40;
-      if (vb < 0xFFu) ffBodyState.canTpmsBattMv[w] = (uint16_t)(1500u + (uint16_t)vb * 10u);
+      ffBodyState.canTpmsKpa[loc] = (uint16_t)pr * 25u;
+      if (tr < 0xFFu) ffBodyState.canTpmsTempC[loc] = (int16_t)tr - 40;
+      if (vb < 0xFFu) ffBodyState.canTpmsBattMv[loc] = (uint16_t)(1500u + (uint16_t)vb * 10u);
       portEXIT_CRITICAL(&ffBodyMux);
     }
     return;
   }
 
-  if (bus == P4_CHASSIS && id == 0x31Fu && dlc == 8u) {
+  if ((bus == P4_CHASSIS || bus == P4_BODY) && id == 0x31Fu && dlc >= 8u) {
     bool anyPlausible = false;
     uint16_t kpa10[4] = {};
     int16_t tc[4] = {};

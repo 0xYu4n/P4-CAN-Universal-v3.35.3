@@ -16,7 +16,7 @@ struct Config {
   bool requireSeatbelt=true, requireSteering=false, steeringFallback=false;
   bool parkSteeringFallback=false;
   // P steering needs a physical sign calibration. D/R uses relative magnitude only.
-  bool parkSteeringCalibrated=false, parkSteeringLeftIsNegative=false;
+  bool parkSteeringCalibrated=false, parkSteeringLeftIsNegative=false, creepMode=false;
   uint8_t maxSpeedKph=8, hardCutSpeedKph=10;
   uint16_t cooldownMs=200,pConfirmDeg=15,drConfirmDeg=30,obstacleDeg=30;
   uint16_t obstacleThresholdCm=60;
@@ -127,6 +127,9 @@ struct Inputs {
   Track tracks[SignalCount];
   Scan front,rear;
   int gear=-1,driverBrake=-1,brakeApply=-1,brakeLamp=-1,accelRaw=-1,speedCentiKph=0,wheelAngleDeci=0;
+  int16_t brakeRodMmX100=-1;
+  int32_t steeringTorqueCentiNm=0;
+  bool steeringTorqueValid=false;
   int buckle=-1,occupancy=-1,leftFront=-1,leftRear=-1,rightFront=-1,rightRear=-1,trunk=-1;
   uint32_t zeroForMs=0;
 };
@@ -298,7 +301,8 @@ class BrakeSteeringTracker {
  public:
   void reset() {
     epoch_=0; gear_=-1; baselineValid_=false; used_=false;
-    baseline_=0; since_=0;
+    baseline_=0; since_=0; brakeHoldStartMs_=0;
+    torqueBaselineCentiNm_=0; torqueHoldStartMs_=0; torqueHoldDir_=0;
   }
   PrearmResult update(const Inputs &in,uint32_t now,const Config &c,
                       uint32_t brakeEpoch,bool brakeEdge,bool brakeValid) {
@@ -308,7 +312,7 @@ class BrakeSteeringTracker {
        c.pConfirmDeg>720||c.drConfirmDeg<1||c.drConfirmDeg>720||c.obstacleDeg<1||
        c.obstacleDeg>720||c.obstacleThresholdCm<1||c.obstacleThresholdCm>499||
        c.parkSideThresholdCm<10||c.parkSideThresholdCm>200||c.parkRearDeltaCm<50||c.parkRearDeltaCm>450) {
-      reset(); out.reason=Reason::ConfigInvalid; return out;
+      reset(); parkLockout_=false; parkEnteredMs_=0; out.reason=Reason::ConfigInvalid; return out;
     }
     if(hardSpeedCut(in,now,c.hardCutSpeedKph)) {
       reset(); out.speedCut=true; out.reason=Reason::HardSpeedCut; return out;
@@ -327,22 +331,92 @@ class BrakeSteeringTracker {
       baselineValid_=false; out.reason=Reason::ZeroDwell; return out;
     }
     if(!brakeValid||in.driverBrake!=2) {
-      reset(); out.reason=Reason::BrakeReleased; return out;
+      reset();
+      if(in.gear!=1||(parkEnteredMs_!=0&&uint32_t(now-parkEnteredMs_)>=1500u)) parkLockout_=false;
+      out.reason=Reason::BrakeReleased; return out;
     }
     if(brakeEdge) {
       epoch_=brakeEpoch; gear_=in.gear; baselineValid_=false; used_=false;
-      baseline_=in.wheelAngleDeci; since_=now;
+      baseline_=in.wheelAngleDeci; since_=now; brakeHoldStartMs_=now;
+      if(in.gear==1&&parkLockout_&&parkEnteredMs_!=0&&uint32_t(now-parkEnteredMs_)>=1500u) parkLockout_=false;
     }
+    if(brakeHoldStartMs_==0) brakeHoldStartMs_=now;
     if(brakeEpoch!=epoch_) {reset(); out.reason=Reason::BrakeReleased; return out;}
     if(in.gear!=1&&in.gear!=2&&in.gear!=4) {
-      reset(); out.reason=Reason::GearInvalid; return out;
+      reset(); parkLockout_=false; out.reason=Reason::GearInvalid; return out;
     }
     if(in.gear!=gear_) {
+      const bool enteredParkFromDrive=(in.gear==1&&(gear_==2||gear_==4));
       gear_=in.gear; baselineValid_=false; baseline_=in.wheelAngleDeci; since_=now;
-      if(!used_) used_=false;
+      if(enteredParkFromDrive) {
+        // Lock out ParkSteering during the brake press that shifted into P so
+        // straightening the steering wheel after parking never re-engages D/R.
+        used_=true; parkLockout_=true; parkEnteredMs_=now;
+      } else if(in.gear!=1) {
+        parkLockout_=false;
+      }
+    }
+    if(in.gear==1&&parkLockout_) {
+      out.reason=used_?Reason::BrakeActionUsed:Reason::WaitWheel; return out;
     }
     const bool enabled=in.gear==1?c.parkSteeringFallback:c.steeringFallback;
     if(!enabled) {out.reason=Reason::WaitWheel; return out;}
+    if(c.creepMode) {
+      if(in.brakeRodMmX100>=0&&in.brakeRodMmX100<800) {
+        baselineValid_=false; torqueHoldStartMs_=0; torqueHoldDir_=0;
+        out.reason=Reason::WaitWheel; return out;
+      }
+      if(absSpeed>150) {
+        baselineValid_=false; torqueHoldStartMs_=0; torqueHoldDir_=0;
+        out.reason=Reason::Moving; return out;
+      }
+      if(uint32_t(now-brakeHoldStartMs_)<300u) {
+        baselineValid_=false; torqueHoldStartMs_=0; torqueHoldDir_=0;
+        out.reason=Reason::WaitWheel; return out;
+      }
+      if(!in.steeringTorqueValid) {
+        baselineValid_=false; torqueHoldStartMs_=0; torqueHoldDir_=0;
+        out.reason=Reason::SteeringInvalid; return out;
+      }
+      if(used_) {out.reason=Reason::BrakeActionUsed; return out;}
+      if(!baselineValid_) {
+        baselineValid_=true; baseline_=in.wheelAngleDeci; since_=now;
+        torqueBaselineCentiNm_=in.steeringTorqueCentiNm;
+        torqueHoldStartMs_=0; torqueHoldDir_=0;
+        out.baselineWheelDeci=baseline_; out.wheelDeltaDeci=0;
+        out.reason=Reason::WaitWheel; return out;
+      }
+      const int32_t tDelta=in.steeringTorqueCentiNm-torqueBaselineCentiNm_;
+      const int32_t tAbs=tDelta<0?-tDelta:tDelta;
+      const int8_t dir=(tAbs>=120)?(tDelta>0?1:-1):0;
+      if(dir==0||dir!=torqueHoldDir_) {
+        torqueHoldDir_=dir;
+        torqueHoldStartMs_=dir!=0?(now?now:1u):0u;
+        out.reason=Reason::WaitWheel; return out;
+      }
+      out.stableForMs=uint32_t(now-torqueHoldStartMs_);
+      if(out.stableForMs<250u) {out.reason=Reason::WaitWheel; return out;}
+      if(in.gear==1&&!c.parkSteeringCalibrated) {
+        used_=true; out.reason=Reason::SteeringCalibrationRequired; return out;
+      }
+      used_=true;
+      out.ready=true; out.reason=Reason::CandidateReady;
+      if(in.gear==1) {
+        if(dir>0) {
+          out.candidate=Candidate::Forward; out.rule="P_LEFT_TORQUE_TO_D";
+        } else {
+          out.candidate=Candidate::Reverse; out.rule="P_RIGHT_TORQUE_TO_R";
+        }
+        out.source=CandidateSource::ParkSteering;
+      } else if(in.gear==4) {
+        out.candidate=Candidate::Reverse; out.rule="D_TORQUE_TO_R";
+        out.source=CandidateSource::DriveReverseSteering;
+      } else {
+        out.candidate=Candidate::Forward; out.rule="R_TORQUE_TO_D";
+        out.source=CandidateSource::DriveReverseSteering;
+      }
+      return out;
+    }
     if(!freshTrack(in.tracks[Steering],now)||!validSteering(in,now)) {
       baselineValid_=false; out.reason=Reason::SteeringInvalid; return out;
     }
@@ -358,9 +432,8 @@ class BrakeSteeringTracker {
     const uint32_t age=now-in.tracks[Steering].frame.observedMs;
     out.remainingMs=age<kFreshMs?kFreshMs-age:0;
     const int magnitude=out.wheelDeltaDeci<0?-out.wheelDeltaDeci:out.wheelDeltaDeci;
-    const int absWheel=in.wheelAngleDeci<0?-in.wheelAngleDeci:in.wheelAngleDeci;
     const int threshold=10*int(in.gear==1?c.pConfirmDeg:c.drConfirmDeg);
-    const bool triggered = (in.gear==1) ? (magnitude >= threshold || absWheel >= threshold) : (magnitude >= threshold);
+    const bool triggered=(magnitude>=threshold);
     if(!triggered) {out.reason=Reason::WaitWheel; return out;}
     if(in.gear==1&&!c.parkSteeringCalibrated) {
       used_=true; out.reason=Reason::SteeringCalibrationRequired; return out;
@@ -368,7 +441,7 @@ class BrakeSteeringTracker {
     used_=true;
     out.ready=true; out.reason=Reason::CandidateReady;
     if(in.gear==1) {
-      const bool left = (magnitude >= threshold) ? (out.wheelDeltaDeci < 0) : (in.wheelAngleDeci < 0);
+      const bool left=(out.wheelDeltaDeci<0);
       if(left!=c.parkSteeringLeftIsNegative) {
         out.candidate=Candidate::Reverse; out.rule="P_RIGHT_STEERING_TO_R";
       } else {
@@ -385,9 +458,11 @@ class BrakeSteeringTracker {
     return out;
   }
  private:
-  uint32_t epoch_=0,since_=0;
+  uint32_t epoch_=0,since_=0,parkEnteredMs_=0,brakeHoldStartMs_=0,torqueHoldStartMs_=0;
   int gear_=-1,baseline_=0;
-  bool baselineValid_=false,used_=false;
+  int32_t torqueBaselineCentiNm_=0;
+  int8_t torqueHoldDir_=0;
+  bool baselineValid_=false,used_=false,parkLockout_=false;
 };
 
 // D/R radar steering confirmation. A radar candidate must already be ready on

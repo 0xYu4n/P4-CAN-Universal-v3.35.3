@@ -357,5 +357,32 @@ int main(){
     c.pConfirmDeg=c.drConfirmDeg=700;c.obstacleDeg=30;
     auto r=prearmReady(f,c);CHECK(r.ready&&r.source==CandidateSource::Radar);++checks;
   }
+  // Shifting D -> P while holding brake and then straightening the wheel must NOT
+  // trigger ParkSteering; a locked non-zero steering angle alone also never triggers.
+  {Fixture f;f.gear=4;f.brake=0xCF;f.front[0]=500;f.rear[0]=500;f.wheel=900;
+   Config c;c.steeringFallback=c.parkSteeringFallback=true;c.parkSteeringCalibrated=true;c.parkSteeringLeftIsNegative=true;
+   BrakeSteeringTracker manual;f.step();
+   auto r=manual.update(f.o.inputs(0,f.now),f.now,c,1,true,true);CHECK(!r.ready);
+   f.gear=1;f.step();r=manual.update(f.o.inputs(0,f.now),f.now,c,1,false,true);CHECK(!r.ready);
+   f.wheel=0;f.step();r=manual.update(f.o.inputs(0,f.now),f.now,c,1,false,true);CHECK(!r.ready);
+   // Even a fresh brake press at 90 deg without turning must not trigger on absWheel alone.
+   f.brake=0x2F;f.wheel=900;f.step();manual.update(f.o.inputs(0,f.now),f.now,c,1,false,true);
+   f.now+=2000;f.brake=0xCF;f.step();r=manual.update(f.o.inputs(0,f.now),f.now,c,2,true,true);CHECK(!r.ready);
+   ++checks;
+  }
+  // Creep mode ignores light brake (<8mm), creeping (>1.5 km/h), and transient torque,
+  // then arms torque baseline once stopped with deep brake >=300ms and triggers on sustained torque >=250ms.
+  {Fixture f;f.gear=4;f.brake=0xCF;f.front[0]=500;f.rear[0]=500;f.speed=0;f.wheel=0;
+   Config c;c.steeringFallback=true;c.creepMode=true;
+   BrakeSteeringTracker manual;f.step();
+   auto in=f.o.inputs(0,f.now);in.brakeRodMmX100=400;in.steeringTorqueValid=true;in.steeringTorqueCentiNm=10;
+   auto r=manual.update(in,f.now,c,1,true,true);CHECK(!r.ready&&r.reason==Reason::WaitWheel);
+   in.brakeRodMmX100=900;f.now+=350;f.step();in=f.o.inputs(0,f.now);in.brakeRodMmX100=900;in.steeringTorqueValid=true;in.steeringTorqueCentiNm=10;
+   r=manual.update(in,f.now,c,1,false,true);CHECK(!r.ready&&r.reason==Reason::WaitWheel);
+   in.steeringTorqueCentiNm=160;r=manual.update(in,f.now,c,1,false,true);CHECK(!r.ready&&r.reason==Reason::WaitWheel);
+   f.now+=260;f.step();in=f.o.inputs(0,f.now);in.brakeRodMmX100=900;in.steeringTorqueValid=true;in.steeringTorqueCentiNm=160;
+   r=manual.update(in,f.now,c,1,false,true);
+   CHECK(r.ready&&r.candidate==Candidate::Reverse);++checks;
+  }
   printf("PASS: %u simplified live-rule checks with two-phase prearm, P clear-to-D and hard speed cut: simple D/R/P rules, occupancy chatter immunity, optional seatbelt, configurable speed/cooldown/angle confirmation/obstacle distance threshold/steering fallback, CRC/counter/stale/source/rollover and 200ms stability; no CAN output\n",checks);
 }

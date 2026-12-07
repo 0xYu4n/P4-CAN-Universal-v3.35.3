@@ -66,6 +66,7 @@ static String gearShiftStatusToJson() {
   j.boolean("protocolVerified",false); j.boolean("vehicleBehaviorVerified",false);
   j.string("protocol",gearshift::protocolName(cfg.protocol));
   j.string("configuredProtocol",gearshift::protocolName(configuredProtocol));
+  j.string("stoppingMode",gearshift::stoppingModeName(cfg.stoppingMode));
   j.string("source",decision.valid?decision.source:""); j.string("target",gearshift::targetName(decision.target));
   j.string("reason",gearshift::denyName(deny)); j.string("state",gearshift::executionStateName(engine.state));
   j.u32("nowMs",now); j.u32("serviceCount",serviceCount);
@@ -79,6 +80,7 @@ static String gearShiftStatusToJson() {
   j.u32("driveReverseConfirmDeg",cfg.driveReverseConfirmDeg); j.u32("obstacleConfirmDeg",cfg.obstacleConfirmDeg);
   j.u32("obstacleThresholdCm",cfg.obstacleThresholdCm);
   j.u32("parkSideThresholdCm",cfg.parkSideThresholdCm); j.u32("parkRearDeltaCm",cfg.parkRearDeltaCm);
+  j.string("stoppingMode",gearshift::stoppingModeName(cfg.stoppingMode));
   j.endObject();
   j.beginObject("prearm");
   j.boolean("ready",prearm.ready); j.boolean("speedCut",prearm.speedCut);
@@ -147,6 +149,13 @@ static void httpGearShiftConfig() {
     else if(value=="V12"||value=="1") next.protocol=gearshift::Protocol::V12;
     else if(value=="V13V14"||value=="2") next.protocol=gearshift::Protocol::V13V14;
     else {server.send(400,"application/json","{\"ok\":false,\"error\":\"invalid protocol\"}");return;}
+    changed=true;
+  }
+  if(server.hasArg("stoppingMode")) {
+    String value=server.arg("stoppingMode"); value.toUpperCase();
+    if(value=="HOLD"||value=="0") next.stoppingMode=gearshift::StoppingMode::Hold;
+    else if(value=="CREEP"||value=="1") next.stoppingMode=gearshift::StoppingMode::Creep;
+    else {server.send(400,"application/json","{\"ok\":false,\"error\":\"invalid stoppingMode\"}");return;}
     changed=true;
   }
   struct Numeric { const char *name; uint32_t lo,hi; uint32_t *value; };

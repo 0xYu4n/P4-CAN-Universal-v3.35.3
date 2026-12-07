@@ -188,5 +188,21 @@ int main() {
     assert(deserializeConfig(bytes,22,loaded)&&!loaded.enabled&&loaded.parkSteeringFallback);++checks;
     serializeConfig(old,bytes);assert(!deserializeConfig(bytes,20,loaded));++checks;
   }
+  // StoppingMode::Creep persists in byte 24 and gates speed <= 150 centi-kph & brakeHoldMs >= 300.
+  {Config creep=active229();creep.stoppingMode=StoppingMode::Creep;
+    uint8_t bytes[26]={};serializeConfig(creep,bytes);Config loaded;
+    assert(deserializeConfig(bytes,26,loaded)&&loaded.stoppingMode==StoppingMode::Creep);++checks;
+    SafetyInputs s{};s.gear=4;s.driverBrake=2;s.brakeApply=1;s.accelerator=0;s.speedValid=true;
+    s.leftFront=s.leftRear=s.rightFront=s.rightRear=s.trunk=s.buckle=2;
+    s.brakeEpoch=1;s.brakeEpochValid=true;s.brakeEdge=false;s.brakeHoldMs=100;s.speedCentiKph=0;
+    Decision d{};d.valid=true;d.target=Target::Reverse;d.authorizeDuringBrakeHold=true;
+    assert(safetyDeny(s,creep,d)==Deny::BrakeNotArmed);++checks;
+    s.brakeHoldMs=350;s.brakeRodMmX100=400;s.speedCentiKph=100;
+    assert(safetyDeny(s,creep,d)==Deny::BrakeNotArmed);++checks;
+    s.brakeRodMmX100=900;s.speedCentiKph=300;
+    assert(safetyDeny(s,creep,d)==Deny::Moving);++checks;
+    s.speedCentiKph=100;
+    assert(safetyDeny(s,creep,d)==Deny::NoCandidate);++checks;
+  }
   printf("PASS: %u gear-shift encoder/template/interlock/one-shot checks; one request per brake press, no D/R loop\n",checks);
 }

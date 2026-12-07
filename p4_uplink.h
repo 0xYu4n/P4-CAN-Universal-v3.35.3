@@ -50,6 +50,7 @@ static uint32_t p4UpConnectedMs = 0;
 static bool p4UpWasParked = false;    // 上一轮是否驻车
 static uint32_t p4UpParkedAtMs = 0;   // 挂 P 的时刻（0 = 当前非驻车）
 static bool p4UpDriverAutoRetryOff = false;
+static uint8_t p4UpLastChan = 0;
 static char p4UpLastErr[40] = "";
 
 static bool p4UplinkWanted() { return p4UpEnabled && p4UpHaveCfg; }
@@ -178,6 +179,9 @@ static void p4UpLoop() {
   const bool linked = (WiFi.status() == WL_CONNECTED);
   if (linked) {
     p4UpFailStreak = 0;
+    const int ch = WiFi.channel();
+    if (ch > 0 && ch <= 200) p4UpLastChan = (uint8_t)ch;
+    WiFi.setSleep(false);
     if (!p4UpConnected) {
       p4UpConnected = true;
       p4UpConnectedMs = now;
@@ -201,7 +205,13 @@ static void p4UpLoop() {
     p4UpAttempts++;
     p4UpFailStreak++;
     p4UpLastTryMs = now;
-    WiFi.begin(p4UpSsid.c_str(), p4UpPass.c_str());
+    WiFi.setSleep(false);
+    // 优先使用上次命中的信道定向关联，减少全信道扫描导致的 AP 客户端掉线。
+    if (p4UpLastChan > 0) {
+      WiFi.begin(p4UpSsid.c_str(), p4UpPass.c_str(), (int32_t)p4UpLastChan);
+    } else {
+      WiFi.begin(p4UpSsid.c_str(), p4UpPass.c_str());
+    }
   }
 }
 

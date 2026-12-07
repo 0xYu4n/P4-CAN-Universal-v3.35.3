@@ -1,5 +1,6 @@
 #include "tesla_can_fields_pure.h"
 #include "vision_speed_control_pure.h"
+#include "summon_range_unlock_pure.h"
 #pragma once
 #include "can_error_diag_macros.h"
 
@@ -72,6 +73,111 @@ static volatile uint8_t visionControlBus = VISION_CONTROL_CHASSIS_PURE;
 static VisionControlStockPure visionControlStock[2] = {};
 static volatile uint32_t visionControlTxOk = 0u, visionControlTxFail = 0u;
 static volatile uint32_t visionControlGeneration = 1u;
+
+static portMUX_TYPE summonRangeMux = portMUX_INITIALIZER_UNLOCKED;
+static bool summonRangeEnabled = false;
+static bool summonRangeCarPosValid = false;
+static uint8_t summonRangeCarPosRaw[8] = {};
+static uint32_t summonRangeCarPosMs = 0u, summonRangeCarPosEpoch = 0u, summonRangeCarPosRx = 0u;
+static bool summonRangePhoneStockValid = false;
+static uint8_t summonRangePhoneStockRaw[8] = {};
+static uint32_t summonRangePhoneStockMs = 0u, summonRangePhoneStockEpoch = 0u, summonRangePhoneStockRx = 0u;
+static uint32_t summonRangeGoalRx = 0u;
+static bool summonRangeTxLastValid = false;
+static uint8_t summonRangeTxLastRaw[8] = {};
+static uint32_t summonRangeTxLastMs = 0u, summonRangeTxOk = 0u, summonRangeTxFail = 0u;
+
+static inline bool summonRangeSupported() {
+  return !vehicleProfileSetupMode && !vehicleProfileNvsError && activeCanBIsChassis();
+}
+
+static inline bool summonRangeEnabledSnapshot() {
+  portENTER_CRITICAL(&summonRangeMux);
+  const bool en = summonRangeEnabled;
+  portEXIT_CRITICAL(&summonRangeMux);
+  return en;
+}
+
+static bool summonRangeTrySendLocked(uint32_t nowMs, uint32_t epoch, bool periodic) {
+  if (!summonRangeEnabled || !summonRangeSupported() ||
+      !twaiReady || !p4CanOnline[p4CanBusB()] || !p4CanAllRunning() ||
+      canTxAdministrativeHold || canUsbPassive() || epoch == 0u) {
+    return false;
+  }
+  if (!summonRangeCarPosValid || summonRangeCarPosEpoch != epoch ||
+      (uint32_t)(nowMs - summonRangeCarPosMs) > SUMMON_RANGE_STALE_MS) {
+    return false;
+  }
+  if (!summonRangePhoneStockValid || summonRangePhoneStockEpoch != epoch ||
+      (uint32_t)(nowMs - summonRangePhoneStockMs) > SUMMON_RANGE_STALE_MS) {
+    return false;
+  }
+  if (periodic && summonRangeTxLastMs != 0u &&
+      (uint32_t)(nowMs - summonRangeTxLastMs) < SUMMON_RANGE_PERIOD_MS) {
+    return false;
+  }
+  twai_message_t out = {};
+  out.identifier = SUMMON_RANGE_PHONE_POS_ID;
+  out.data_length_code = 8u;
+  if (!summonRangeApplyPure(summonRangeCarPosRaw, summonRangePhoneStockRaw, out.data)) {
+    return false;
+  }
+  const esp_err_t err = p4CanSendB(&out, 0);
+  if (err == ESP_OK) {
+    memcpy(summonRangeTxLastRaw, out.data, 8u);
+    summonRangeTxLastValid = true;
+    summonRangeTxLastMs = nowMs ? nowMs : 1u;
+    if (summonRangeTxOk != UINT32_MAX) ++summonRangeTxOk;
+    return true;
+  }
+  if (summonRangeTxFail != UINT32_MAX) ++summonRangeTxFail;
+  return false;
+}
+
+static inline void summonRangeObserve309(const twai_message_t &src, uint32_t epoch, uint32_t nowMs) {
+  if (!summonRangeSupported() || src.extd || src.rtr || src.identifier != SUMMON_RANGE_CAR_POS_ID ||
+      src.data_length_code != 8u || epoch == 0u) return;
+  portENTER_CRITICAL(&summonRangeMux);
+  memcpy(summonRangeCarPosRaw, src.data, 8u);
+  summonRangeCarPosValid = true;
+  summonRangeCarPosMs = nowMs ? nowMs : 1u;
+  summonRangeCarPosEpoch = epoch;
+  if (summonRangeCarPosRx != UINT32_MAX) ++summonRangeCarPosRx;
+  portEXIT_CRITICAL(&summonRangeMux);
+}
+
+static inline void summonRangeObserve3DC(const twai_message_t &src) {
+  if (!summonRangeSupported() || src.extd || src.rtr || src.identifier != SUMMON_RANGE_GOAL_POS_ID ||
+      src.data_length_code != 8u) return;
+  portENTER_CRITICAL(&summonRangeMux);
+  if (summonRangeGoalRx != UINT32_MAX) ++summonRangeGoalRx;
+  portEXIT_CRITICAL(&summonRangeMux);
+}
+
+static inline void summonRangeObserve3DBAndFollow(const twai_message_t &src, uint32_t epoch, uint32_t nowMs) {
+  if (!summonRangeSupported() || src.extd || src.rtr || src.identifier != SUMMON_RANGE_PHONE_POS_ID ||
+      src.data_length_code != 8u || epoch == 0u) return;
+  portENTER_CRITICAL(&summonRangeMux);
+  const bool echo = summonRangeTxLastValid &&
+      (uint32_t)(nowMs - summonRangeTxLastMs) < 150u &&
+      memcmp(src.data, summonRangeTxLastRaw, 8u) == 0;
+  if (!echo) {
+    memcpy(summonRangePhoneStockRaw, src.data, 8u);
+    summonRangePhoneStockValid = true;
+    summonRangePhoneStockMs = nowMs ? nowMs : 1u;
+    summonRangePhoneStockEpoch = epoch;
+    if (summonRangePhoneStockRx != UINT32_MAX) ++summonRangePhoneStockRx;
+    (void)summonRangeTrySendLocked(nowMs, epoch, false);
+  }
+  portEXIT_CRITICAL(&summonRangeMux);
+}
+
+static inline void summonRangeServiceTick(uint32_t nowMs, uint32_t epoch) {
+  if (!summonRangeEnabledSnapshot() || !summonRangeSupported()) return;
+  portENTER_CRITICAL(&summonRangeMux);
+  (void)summonRangeTrySendLocked(nowMs, epoch, true);
+  portEXIT_CRITICAL(&summonRangeMux);
+}
 static bool visionControlApplyFinal(uint8_t *data, uint8_t bus);
 static void visionControlRecordTx(bool changed, uint8_t bus, bool ok);
 static void visionControlCacheStock(uint8_t bus, const uint8_t *raw, uint32_t epoch, uint32_t receivedMs);
@@ -5206,6 +5312,18 @@ static bool isaSuppressionControlApply(bool enabled) {
     return saved;
 }
 
+static bool summonRangeControlApply(bool enabled) {
+    if (!canTxBarrierMutex) return false;
+    const bool saved = featureBoolPersist("sruUnlock", enabled);
+    if (!saved) return false;
+    if (xSemaphoreTake(canTxBarrierMutex, portMAX_DELAY) != pdTRUE) return false;
+    portENTER_CRITICAL(&summonRangeMux);
+    summonRangeEnabled = enabled;
+    portEXIT_CRITICAL(&summonRangeMux);
+    xSemaphoreGive(canTxBarrierMutex);
+    return true;
+}
+
 static void featureCfgLoad() {
     CheckedPreferences prefs;
     const bool featuresOpened = prefs.begin("features", true);
@@ -5224,6 +5342,8 @@ static void featureCfgLoad() {
         featuresOpened && prefs.isKey("isaSuppress");
     const bool persistedIsaSuppressionControl =
         featuresOpened && prefs.getBool("isaSuppress", false);
+    const bool persistedSummonRange =
+        featuresOpened && prefs.getBool("sruUnlock", false);
     const uint8_t persistedBlinkerTx = prefs.getUChar("blinkTx", 0xFFu);
     const bool storedDoor = found ? bytes[3] != 0u : prefs.getBool("doorCancel", false);
     const bool storedRestore = found ? bytes[4] != 0u : prefs.getBool("tlRestore", false);
@@ -5237,10 +5357,12 @@ static void featureCfgLoad() {
     const bool persistedTsl9Periodic = found ? bytes[11] != 0u : prefs.getBool("tsl9RsEn", false);
     const uint16_t persistedTsl9Interval = found ? featureNvsU16(bytes + 12u) : prefs.getUShort(
         "tsl9RsInt", AP_RIGHT_SCROLL_DEFAULT_INTERVAL_S_PURE);
+    const bool storedS3xyFeat = prefs.getBool("s3xyFeat", false);
     featureCfgReadOk = prefs.ok();
     prefs.end();
     if (!featureCfgReadOk) return;
     labMenuEnabled = storedLab;
+    s3xyFeatureEnabled = storedS3xyFeat;
     bannedCar = storedBanned;
     doorOpenCancelEnabled = storedDoor;
     tlsscRestoreEnabled = storedBanned && storedRestore;
@@ -5299,6 +5421,9 @@ static void featureCfgLoad() {
       // remains safely OFF and retries on the next boot.
       (void)isaSuppressionControlApply(migrated);
     }
+    portENTER_CRITICAL(&summonRangeMux);
+    summonRangeEnabled = persistedSummonRange;
+    portEXIT_CRITICAL(&summonRangeMux);
 }
 
 static bool blinkerTxModePersist(uint8_t requested) {

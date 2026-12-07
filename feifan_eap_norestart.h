@@ -157,6 +157,20 @@ static volatile bool eapNrLeaseEnabled = true;    // 租约模式开关（NVS �
 static volatile uint32_t eapNrLeaseRenew = 0;     // 真帧触发的免费续租次数（不占续窗预算）
 static volatile uint32_t eapNrCycleFrames = 0;    // 本唤醒周期累计补发帧数（600 帧总闸）
 static volatile uint32_t eapNrEchoStale = 0;      // 因收帧超时（>100ms）丢弃的次数
+static TaskHandle_t eapNrTaskHandle = nullptr;
+static portMUX_TYPE eapNrStateMux = portMUX_INITIALIZER_UNLOCKED;
+
+static inline void feifanEapNrNotifyWake() {
+  TaskHandle_t h = eapNrTaskHandle;
+  if (h) xTaskNotifyGive(h);
+}
+
+// 由 CAN B RX 路径调用：当总线从 >=6s 静默中恢复收到首帧时，即时唤醒独立任务抢占补发。
+static inline void feifanEapNrObserveBusActivity() {
+  if (eapNrIdleLatched) {
+    feifanEapNrNotifyWake();
+  }
+}
 
 // ── NVS ───────────────────────────────────────────────────────
 static void feifanEapNrLoad() {
@@ -245,10 +259,8 @@ static bool feifanEapNrSet(bool on, const char *&note) {
     note = "nvs-write-failed";
     return false;
   }
+  portENTER_CRITICAL(&eapNrStateMux);
   eapNrEnabled = on;
-  // 打开时重新开窗：用户在车上刚点开，应该立刻开始补发，而不是等下一轮上电。
-  // 若本轮已经观察过 0x331（缓存里有 RAM 副本），顺手补一次 NVS，下次上电即可用。
-  if (on && eapNrFrameValid && !eapNrPersisted) feifanEapNrPersistFrame();
   eapNrArmedMs = 0;
   eapNrBurst = 0;
   eapNrStockMs = 0;
@@ -258,6 +270,11 @@ static bool feifanEapNrSet(bool on, const char *&note) {
   eapNrLeaseRenew = 0;
   eapNrCycleFrames = 0;
   eapNrLastEchoOk = false;   // 刚开窗：先交给补发，等 echo 真成功才让位
+  portEXIT_CRITICAL(&eapNrStateMux);
+  // 打开时重新开窗：用户在车上刚点开，应该立刻开始补发，而不是等下一轮上电。
+  // 若本轮已经观察过 0x331（缓存里有 RAM 副本），顺手补一次 NVS，下次上电即可用。
+  if (on && eapNrFrameValid && !eapNrPersisted) feifanEapNrPersistFrame();
+  if (on) feifanEapNrNotifyWake();
   return true;
 }
 
@@ -311,8 +328,16 @@ static void feifanEapNrObserve331(const twai_message_t &f) {
   if (f.extd || f.rtr || f.data_length_code < 1) return;
   // Model Y L 的 0x331 字段语义未核实：不缓存、不落盘、不补发（与上游一致）。
   if (activeProfileIsYl()) return;
-  eapNrStockRx++;
   const uint32_t now = (uint32_t)millis();
+  uint8_t patched[8] = {};
+  const uint8_t n = f.data_length_code > 8 ? 8 : f.data_length_code;
+  for (uint8_t i = 0; i < n; i++) patched[i] = f.data[i];
+  patched[0] = (uint8_t)((patched[0] & 0xC0U) | 0x1BU);
+
+  bool needPersist = false;
+  bool wakeNow = false;
+  portENTER_CRITICAL(&eapNrStateMux);
+  eapNrStockRx++;
   const uint32_t prevStockMs = eapNrStockMs;
   eapNrStockMs = now ? now : 1u;
   // 0x331 静默 >=6s 后又出现 = 车机自己重启过（或整车重新上电）。这恰好是
@@ -321,9 +346,6 @@ static void feifanEapNrObserve331(const twai_message_t &f) {
   if (eapNrEnabled && prevStockMs != 0u) {
     const uint32_t gap = (uint32_t)(now - prevStockMs);
     if (eapNrLeaseEnabled && gap >= FEIFAN_EAP_NR_LEASE_RENEW_GAP_MS) {
-      // 真帧免费续租（amen.4）：车自己断档 >=2s 又回来，说明车机重新启动过，
-      // 立刻重开一张满额租约。这种续租由车的行为触发，不占那 3 次续窗预算，
-      // 只受「单周期 30 分钟 / 600 帧」两道总闸约束。
       if (gap > FEIFAN_EAP_NR_STOCK_GAP_MS) feifanEapNrPushReboot(now, gap);
       eapNrArmedMs = now ? now : 1u;
       eapNrBurst = 0;
@@ -331,6 +353,7 @@ static void feifanEapNrObserve331(const twai_message_t &f) {
       eapNrGateRetryMs = 0;
       if (eapNrCycleStartMs == 0u) eapNrCycleStartMs = now ? now : 1u;
       if (eapNrLeaseRenew != 0xFFFFFFFFu) eapNrLeaseRenew++;
+      wakeNow = true;
     } else if (!eapNrLeaseEnabled && gap > FEIFAN_EAP_NR_STOCK_GAP_MS) {
       feifanEapNrPushReboot(now, gap);
       eapNrArmedMs = now ? now : 1u;
@@ -338,13 +361,9 @@ static void feifanEapNrObserve331(const twai_message_t &f) {
       eapNrLastReplayMs = 0;
       if (eapNrCycleStartMs == 0u) eapNrCycleStartMs = now ? now : 1u;
       if (eapNrWakeRearms != 0xFFFFFFFFu) eapNrWakeRearms++;
+      wakeNow = true;
     }
   }
-  // 只缓存我们真正要用的形状：byte0 高 2 位保留、低 6 位强制 SELF_DRIVING。
-  uint8_t patched[8] = {};
-  const uint8_t n = f.data_length_code > 8 ? 8 : f.data_length_code;
-  for (uint8_t i = 0; i < n; i++) patched[i] = f.data[i];
-  patched[0] = (uint8_t)((patched[0] & 0xC0U) | 0x1BU);
   bool changed = (eapNrFrameLen != n) || !eapNrFrameValid;
   for (uint8_t i = 0; i < n && !changed; i++)
     if (eapNrFrame[i] != patched[i]) changed = true;
@@ -352,11 +371,11 @@ static void feifanEapNrObserve331(const twai_message_t &f) {
     for (uint8_t i = 0; i < n; i++) eapNrFrame[i] = patched[i];
     eapNrFrameLen = n;
     eapNrFrameValid = true;
-    // 只有开关打开时才落 NVS；eapNrPersisted 保住了「本轮上电只写一次」。
-    // 刻意不在 changed 时清 eapNrPersisted：0x331 载荷带滚动计数，每帧都在变，
-    // 一旦每帧重置「已写」标志，就变成逐帧擦写 flash（上游那版正是这个写法）。
-    if (eapNrEnabled) feifanEapNrPersistFrame();
+    needPersist = eapNrEnabled;
   }
+  portEXIT_CRITICAL(&eapNrStateMux);
+  if (needPersist) feifanEapNrPersistFrame();
+  if (wakeNow) feifanEapNrNotifyWake();
 }
 
 // ── 0x331 读改重发：TLSSC 恢复本体 ────────────────────────────
@@ -404,7 +423,8 @@ static void feifanEapNrHandle331(const twai_message_t &f, uint32_t receivedMs) {
     eapNrLastEchoOk = true;
   } else {
     eapNrRestoreTxFail++;
-    eapNrLastEchoOk = false;   // echo 没真发出去：让补发立刻接管，绝不空等
+    eapNrLastEchoOk = false;   // echo 没真发出去：即时唤醒独立任务接管补发，绝不空等
+    feifanEapNrNotifyWake();
   }
 }
 
@@ -439,8 +459,8 @@ static void feifanEapNrMaybeRearm(uint32_t now) {
   }
   if (!rearm) return;
 
+  portENTER_CRITICAL(&eapNrStateMux);
   // 整线静默 >=60s = 整车真睡过。醒来是全新一轮：续窗预算和周期起点复位。
-  // 注意：短静默（6s 级）不算新周期，否则车机每次重启都能白拿 3 次预算。
   if (busGap >= FEIFAN_EAP_NR_SLEEP_RESET_MS) {
     eapNrRearms = 0;
     eapNrCycleStartMs = 0;
@@ -459,18 +479,14 @@ static void feifanEapNrMaybeRearm(uint32_t now) {
   const bool cycleOk = (eapNrCycleStartMs == 0u) ||
       (uint32_t)(now - eapNrCycleStartMs) <= cycleMs;
 
-  // 封顶续窗（amen.3）：
-  //   · 窗口已失效 → 只要本周期还剩预算就可以重开（老行为）；
-  //   · 窗口仍活跃 → 也允许续，但必须满足「距上次开窗 >=30s」「本周期续窗 <3 次」
-  //     「周期总时长 <=10 分钟」。这样既有 v3.29.3 那版的覆盖率，又不会被
-  //     epoch 抖动把预算一秒耗光、也不会无限期占着 CAN B。
-  // 租约模式（amen.4）下不设次数上限 —— 真帧续租本来就免费，剩下的靠
-  // 30 分钟总闸 + 600 帧预算兜底。
-  if (!cycleOk) return;
-  if (!eapNrLeaseEnabled && eapNrRearms >= FEIFAN_EAP_NR_MAX_REARMS) return;
-  if (windowActive) {
-    if (eapNrArmedMs != 0u &&
-        (uint32_t)(now - eapNrArmedMs) < FEIFAN_EAP_NR_REARM_MIN_GAP_MS) return;
+  if (!cycleOk || (!eapNrLeaseEnabled && eapNrRearms >= FEIFAN_EAP_NR_MAX_REARMS)) {
+    portEXIT_CRITICAL(&eapNrStateMux);
+    return;
+  }
+  if (windowActive && eapNrArmedMs != 0u &&
+      (uint32_t)(now - eapNrArmedMs) < FEIFAN_EAP_NR_REARM_MIN_GAP_MS) {
+    portEXIT_CRITICAL(&eapNrStateMux);
+    return;
   }
 
   const bool wasArmed = (eapNrArmedMs != 0u);   // 上电首次开窗不占续窗预算
@@ -484,6 +500,7 @@ static void feifanEapNrMaybeRearm(uint32_t now) {
   eapNrStockMs = 0;
   eapNrLastEchoOk = false;
   if (eapNrWakeRearms != 0xFFFFFFFFu) eapNrWakeRearms++;
+  portEXIT_CRITICAL(&eapNrStateMux);
 }
 
 // ── 周期性补发：由 CAN B 任务的 service 段调用 ─────────────────
@@ -565,10 +582,26 @@ static void feifanEapNrTick() {
     return;
   }
   eapNrLastReplayMs = now ? now : 1u;
+  portENTER_CRITICAL(&eapNrStateMux);
   eapNrBurst++;
   if (eapNrCycleFrames != 0xFFFFFFFFu) eapNrCycleFrames++;
+  portEXIT_CRITICAL(&eapNrStateMux);
   if (err == ESP_OK) eapNrReplayOk++;
   else eapNrReplayFail++;
+}
+
+// 独立 FreeRTOS 任务：平时休眠，收到唤醒通知/echo失败/用户切换时即时抢占补发
+static void feifanEapNrTask(void *) {
+  eapNrTaskHandle = xTaskGetCurrentTaskHandle();
+  for (;;) {
+    feifanEapNrTick();
+    const bool fastWake = eapNrLeaseEnabled
+                              ? (eapNrBurst < FEIFAN_EAP_NR_LEASE_FAST_UNTIL)
+                              : (eapNrArmedMs != 0u &&
+                                 (uint32_t)((uint32_t)millis() - eapNrArmedMs) < FEIFAN_EAP_NR_WAKE_FAST_MS);
+    const uint32_t waitMs = fastWake ? 50u : 100u;
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(waitMs));
+  }
 }
 
 static String feifanEapNrConfigJson() {
