@@ -117,12 +117,22 @@ static inline bool tpmsPersistConfig(bool bleOn, const char bound[4][18]) {
 
 #ifdef ARDUINO
 static void tpmsBleObserveAdvertised(BLEAdvertisedDevice *dev) {
-  if (!dev || !dev->haveManufacturerData()) return;
-  const auto md = dev->getManufacturerData();
-  const uint8_t *raw = (const uint8_t *)md.c_str();
-  const uint16_t len = (uint16_t)md.length();
+  if (!dev) return;
   TpmsParsedReadingPure parsed = {};
-  if (!tpmsParseMfrDataPure(raw, len, parsed)) return;
+  bool matched = false;
+  if (dev->haveManufacturerData()) {
+    const auto md = dev->getManufacturerData();
+    const uint8_t *raw = (const uint8_t *)md.c_str();
+    const uint16_t len = (uint16_t)md.length();
+    matched = tpmsParseMfrDataPure(raw, len, parsed);
+  }
+  if (!matched) {
+    // 仅放行名称明确为 tsTPMS 的传感器广播；不单独凭 0x1122 UUID 放行，避免把车机 VCSEC 蓝牙误判为胎压传感器
+    const bool nameMatch = dev->haveName() && dev->getName().indexOf("tsTPMS") >= 0;
+    if (!nameMatch) return;
+    parsed.protocol = TPMS_PROTO_TESLA_BLE;
+    parsed.awake = false;
+  }
 
   char mac[18] = {};
   snprintf(mac, sizeof(mac), "%s", dev->getAddress().toString().c_str());
@@ -248,8 +258,8 @@ static void tpmsBleTask(void *) {
     if (!p4NetworkAllowsBle()) continue;
 
     // Arbitrate safely with S3XY & TSL owners on ESP32-C6 single BLE host
+    if (s3xyScanMode != S3XY_SCAN_NONE || tslScanRequested) continue;
     if (s3xyBluetoothEnabled || tslEnabled) {
-      if (s3xyScanMode != S3XY_SCAN_NONE || tslScanRequested) continue;
       if (!s3xyBleInitialized && !BLEDevice::getInitialized()) continue;
     } else if (!BLEDevice::getInitialized()) {
       if (!BLEDevice::init("P4-CAN_TPMS")) {
@@ -280,13 +290,13 @@ static void tpmsBleTask(void *) {
         tpmsOneShotScanPending = false;
         portEXIT_CRITICAL(&tpmsMux);
         scan->setAdvertisedDeviceCallbacks(&tpmsScanCallbacks, true);
-        scan->setActiveScan(oneShot);
+        scan->setActiveScan(true);
         scan->setInterval(100);
         scan->setWindow(80);
         scan->start(oneShot ? 6 : 4, false);
         scan->clearResults();
         // Restore S3XY callbacks if S3XY is active
-        if (s3xyBluetoothEnabled) {
+        if (s3xyBluetoothEnabled && s3xyBleInitialized) {
           scan->setAdvertisedDeviceCallbacks(&s3xyAdvertisedCallbacks);
         }
         lastScanMs = (uint32_t)millis();

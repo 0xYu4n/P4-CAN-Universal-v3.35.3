@@ -99,7 +99,6 @@
 #include "seat_memory.h"
 #include "continuous_ap_runtime.h"
 #include "preheat_runtime.h"
-#include "link_watch.h"   // 链路心跳看门狗：0x353/0x3F8/0x3FD/0x399 掉线检测（/api/diag/link-watch）
 #include "web_api.h"
 #include "can_runtime.h"
 #include "can_usb_logger_task.h"
@@ -310,6 +309,7 @@ void setup() {
   bootCaptureMarkOnce(&bootCapCanInitDoneMs);
   if (!recoveryStartCanTasks()) restartP4CanSafely();
   if(xTaskCreatePinnedToCore(gearShiftTask,"autoShift",12288,nullptr,2,nullptr,0)!=pdPASS)restartP4CanSafely();
+  if(xTaskCreatePinnedToCore(feifanEapNrTask,"eapNr",4096,nullptr,2,nullptr,0)!=pdPASS)restartP4CanSafely();
   if(xTaskCreatePinnedToCore(lightingTask,"lighting",6144,nullptr,1,nullptr,0)!=pdPASS)restartP4CanSafely();
   if(xTaskCreatePinnedToCore(seatMemoryTask,"seatMem",4096,nullptr,1,nullptr,0)!=pdPASS)restartP4CanSafely();
   bootCaptureMarkOnce(&bootCapCanTasksStartedMs);

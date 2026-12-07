@@ -46,12 +46,13 @@ enum NagSkipReasonPure : uint8_t {
 
 static inline NagSkipReasonPure nagEligibilityReasonPure(
     bool enabled, bool bootDelayPassed, bool canSeen, bool isOurs,
-    uint8_t handsOnState, bool apStateValid, bool apActive, bool ignoreApState = false) {
+    uint8_t handsOnState, bool apStateValid, bool apActive,
+    bool ignoreApState = false, bool dasTakeoverActive = false) {
   if (!enabled) return NAG_SKIP_DISABLED;
   if (!bootDelayPassed) return NAG_SKIP_BOOT_DELAY;
   if (!canSeen) return NAG_SKIP_WARMUP;
   if (isOurs) return NAG_SKIP_SELF_FRAME;
-  if (handsOnState > 1) return NAG_SKIP_HANDS_ON;
+  if (handsOnState > 1 || dasTakeoverActive) return NAG_SKIP_HANDS_ON;
   if (!ignoreApState && !apStateValid) return NAG_SKIP_AP_INVALID;
   if (!ignoreApState && !apActive) return NAG_SKIP_AP_INACTIVE;
   return NAG_SKIP_NONE;

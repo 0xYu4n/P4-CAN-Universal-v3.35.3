@@ -23,6 +23,10 @@ enum class ExecutionState : uint8_t { Disabled, Idle, WaitConfirm, Confirmed, Fa
 inline const char *protocolName(Protocol p) {
   return p == Protocol::V12 ? "V12" : p == Protocol::V13V14 ? "V13V14" : "AUTO";
 }
+enum class StoppingMode : uint8_t { Hold = 0, Creep = 1 };
+inline const char *stoppingModeName(StoppingMode m) {
+  return m == StoppingMode::Creep ? "CREEP" : "HOLD";
+}
 inline const char *targetName(Target t) {
   return t == Target::Drive ? "D" : t == Target::Reverse ? "R" :
          t == Target::Park ? "P" : "NONE";
@@ -48,6 +52,7 @@ struct Config {
   uint16_t obstacleConfirmDeg = 30;
   uint16_t obstacleThresholdCm = 60;
   Protocol protocol = Protocol::Auto;
+  StoppingMode stoppingMode = StoppingMode::Hold;
   uint16_t parkSideThresholdCm = 30;
   uint16_t parkRearDeltaCm = 180;
 };
@@ -88,7 +93,7 @@ inline void serializeConfig(const Config &c, uint8_t out[26]) {
   out[21] = c.parkSideThresholdCm >> 8;
   out[22] = c.parkRearDeltaCm & 0xFF;
   out[23] = c.parkRearDeltaCm >> 8;
-  out[24] = 0;
+  out[24] = static_cast<uint8_t>(c.stoppingMode);
   out[25] = 0;
 }
 inline bool deserializeConfig(const uint8_t *in, size_t length, Config &c) {
@@ -104,7 +109,7 @@ inline bool deserializeConfig(const uint8_t *in, size_t length, Config &c) {
   if (length == 20 && (in[18] != 0 || in[19] != 0)) return false;
   if (length >= 20 && in[17] > 1) return false;
   if (length == 22 && (in[19] > 1 || in[20] != 0 || in[21] != 0)) return false;
-  if (length == 26 && (in[19] > 1 || in[24] != 0 || in[25] != 0)) return false;
+  if (length == 26 && (in[19] > 1 || in[24] > 1 || in[25] != 0)) return false;
   if (length == 28 && (in[19] > 1 || in[27] != 0)) return false;
   Config next;
   next.enabled = (in[0] == 2 || in[0] == 3 || in[0] == 4) && in[1] != 0;
@@ -123,6 +128,7 @@ inline bool deserializeConfig(const uint8_t *in, size_t length, Config &c) {
   next.parkSteeringFallback = length >= 22 && in[19] != 0;
   next.parkSideThresholdCm = length >= 26 ? (in[20] | (uint16_t(in[21]) << 8)) : 30;
   next.parkRearDeltaCm = length >= 26 ? (in[22] | (uint16_t(in[23]) << 8)) : 180;
+  next.stoppingMode = (length >= 26 && in[24] == 1) ? StoppingMode::Creep : StoppingMode::Hold;
   if (!configValid(next)) return false;
   c = next;
   return true;
@@ -208,11 +214,13 @@ inline bool templateReady(const Template &t, uint32_t now) {
 struct SafetyInputs {
   int gear = -1;
   int driverBrake = -1, brakeApply = -1, brakeLamp = -1, accelerator = -1;
+  int16_t brakeRodMmX100 = -1;
   int speedCentiKph = 0;
   bool speedValid = false;
   int leftFront = -1, leftRear = -1, rightFront = -1, rightRear = -1, trunk = -1;
   int buckle = -1;
   uint32_t brakeEpoch = 0;
+  uint32_t brakeHoldMs = 0;
   bool brakeEpochValid = false;
   bool brakeEdge = false;
   // Model Y Juniper keeps the physical driver state but reports apply=0.
@@ -308,6 +316,11 @@ inline bool safetyReady(const SafetyInputs &in, const Config &cfg,
   const int speed = in.speedCentiKph < 0 ? -in.speedCentiKph : in.speedCentiKph;
   if (speed > static_cast<int>(cfg.maxSpeedKph) * 100) return false;
   if (speed > static_cast<int>(cfg.hardCutSpeedKph) * 100) return false;
+  if (cfg.stoppingMode == StoppingMode::Creep) {
+    if (speed > 150) return false;
+    if (in.brakeRodMmX100 >= 0 && in.brakeRodMmX100 < 800) return false;
+    if (!in.brakeEdge && in.brakeHoldMs < 300u) return false;
+  }
   if (in.leftFront != 2 || in.leftRear != 2 ||
       in.rightFront != 2 || in.rightRear != 2 || in.trunk != 2) return false;
   if (cfg.requireSeatbelt && in.buckle != 2) return false;
@@ -329,6 +342,11 @@ inline Deny safetyDeny(const SafetyInputs &in, const Config &cfg,
   const int speed = in.speedCentiKph < 0 ? -in.speedCentiKph : in.speedCentiKph;
   if (speed > static_cast<int>(cfg.hardCutSpeedKph) * 100) return Deny::HardSpeedCut;
   if (speed > static_cast<int>(cfg.maxSpeedKph) * 100) return Deny::Moving;
+  if (cfg.stoppingMode == StoppingMode::Creep) {
+    if (speed > 150) return Deny::Moving;
+    if (in.brakeRodMmX100 >= 0 && in.brakeRodMmX100 < 800) return Deny::BrakeNotArmed;
+    if (!in.brakeEdge && in.brakeHoldMs < 300u) return Deny::BrakeNotArmed;
+  }
   if (in.leftFront != 2 || in.leftRear != 2 ||
       in.rightFront != 2 || in.rightRear != 2 || in.trunk != 2) return Deny::DoorNotClosed;
   if (cfg.requireSeatbelt && in.buckle != 2) return Deny::BuckleOff;

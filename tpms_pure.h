@@ -57,37 +57,36 @@ static inline bool tpmsParseMfrDataPure(const uint8_t *mfrData, uint16_t len,
   if (!mfrData || len < 5u) return false;
 
   // 1) Tesla / Autel MX-Sensor BLE: Company ID 0x022B (little-endian bytes 2B 02)
+  // Matches upstream anufryieu/tesla-tpms-ble decoder.py layout:
+  //   p = mfrData + 2 (plen = len - 2)
+  //   Sleep adv (plen >= 3, e.g. 2B 02 01 FE 03): p[2] = status (< 0x05)
+  //   Awake adv (plen >= 8): p[2] = status, p+3..4 = kPaAbs LE, p[5] = tempC+50, p+6..7 = mv LE
   if (mfrData[0] == 0x2Bu && mfrData[1] == 0x02u) {
     const uint8_t *p = mfrData + 2;
     const uint16_t plen = (uint16_t)(len - 2u);
-    if (plen < 6u) return false;
-    // Standard 6-byte payload (8B total: status, kpaAbsL, kpaAbsH, tempRaw, mvL, mvH),
-    // with fallback for 8+ byte payload carrying a 2-byte prefix before status.
-    const uint8_t off = (plen >= 8u && p[0] > 0x0Fu && p[2] <= 0x0Fu) ? 2u : 0u;
-    if ((uint16_t)(plen - off) < 6u) return false;
-    const uint8_t *b = p + off;
-    const uint8_t status = b[0];
+    if (plen < 3u) return false;
+    const uint8_t status = p[2];
     if (status < 0x05u) {
-      if (plen > 16u) return false;
+      if (plen < 8u || plen > 16u) return false;
+      const uint16_t mv = tpmsLe16Pure(p + 6);
+      if (mv < 1500u || mv > 4300u) return false; // 过滤无有效电池电压的车体 0x022B 广播
       out.protocol = TPMS_PROTO_TESLA_BLE;
       out.awake = false;
       out.status = status;
-      const uint16_t mv = tpmsLe16Pure(b + 4);
-      if (mv >= 1500u && mv <= 4300u) {
-        out.hasBattery = true;
-        out.batteryMv = mv;
-        out.batteryPct = tpmsBatteryPctFromMvPure(mv);
-      }
+      out.hasBattery = true;
+      out.batteryMv = mv;
+      out.batteryPct = tpmsBatteryPctFromMvPure(mv);
       return true;
     }
 
-    const uint16_t mv = tpmsLe16Pure(b + 4);
+    if (plen < 8u) return false;
+    const uint16_t mv = tpmsLe16Pure(p + 6);
     if (mv < 1500u || mv > 4300u) return false; // distinguish TPMS from Tesla cars
-    const int32_t rawKpaAbs = (int32_t)tpmsLe16Pure(b + 1);
+    const int32_t rawKpaAbs = (int32_t)tpmsLe16Pure(p + 3);
     int32_t kpaX10 = (rawKpaAbs - 100) * 10;
     if (kpaX10 < -500 || kpaX10 > 10000) return false;
     if (kpaX10 > -200 && kpaX10 < 0) kpaX10 = 0;
-    const int16_t tempC = (int16_t)b[3] - 50;
+    const int16_t tempC = (int16_t)p[5] - 50;
     if (tempC < -50 || tempC > 125) return false;
 
     out.protocol = TPMS_PROTO_TESLA_BLE;

@@ -1322,6 +1322,17 @@ static inline bool lightingRearFogGesturePure(const uint8_t data[8], bool mux1On
   return lightingDecodeSignedSixBitPure(data[LIGHTING_3C2_LEFT_WHEEL_BYTE]) < 0;
 }
 
+static inline bool lightingRearFogCancelGesturePure(const uint8_t data[8], bool mux1Only) {
+  if (data == nullptr) return false;
+  if (mux1Only && (uint8_t)(data[LIGHTING_3C2_MUX_BYTE] & 0x03u) != LIGHTING_3C2_MUX1) return false;
+  const uint8_t rightButton =
+      (uint8_t)((data[LIGHTING_3C2_RIGHT_BUTTON_BYTE] >>
+                 LIGHTING_3C2_RIGHT_BUTTON_SHIFT) &
+                0x03u);
+  if (rightButton != LIGHTING_3C2_RIGHT_BUTTON_ON) return false;
+  return lightingDecodeSignedSixBitPure(data[LIGHTING_3C2_LEFT_WHEEL_BYTE]) > 0;
+}
+
 // 后雾灯频闪的半周期（每个电平边沿之间的间隔）。
 //
 // 变更历史：最初用 250 ms/半周期（约 2 Hz，第一个凭经验取的值），车主反馈
@@ -2057,8 +2068,9 @@ static inline void lightingApplyLowBeamPure(uint8_t data[8], bool on) {
 static inline void lightingApplyStrobeDecision3E9Pure(uint8_t data[8], bool lit,
                                                      bool lowBeamFollow) {
   if (data == nullptr) return;
-  // d1[4:3] = 2 (ON) / 1 (OFF); d3 bit0 = 0 (clear ahlbOverride)
-  data[LIGHTING_3E9_D1] = (uint8_t)((data[LIGHTING_3E9_D1] & (uint8_t)~LIGHTING_3E9_HIGH_BEAM_CLEAR) |
+  // d1[4:3] = 2 (ON) / 1 (OFF); d1[7:5] = 0 (HIGH_BEAM_ON) when lit; d3 bit0 = 0 (clear ahlbOverride)
+  const uint8_t d1Mask = lit ? (uint8_t)(LIGHTING_3E9_HIGH_BEAM_CLEAR | 0xE0u) : LIGHTING_3E9_HIGH_BEAM_CLEAR;
+  data[LIGHTING_3E9_D1] = (uint8_t)((data[LIGHTING_3E9_D1] & (uint8_t)~d1Mask) |
                                     (lit ? LIGHTING_3E9_HIGH_BEAM_SET : 0x08u));
   data[LIGHTING_3E9_D3] = (uint8_t)(data[LIGHTING_3E9_D3] & (uint8_t)~LIGHTING_3E9_AHLB_OVERRIDE_MASK);
   if (lowBeamFollow) lightingApplyLowBeamPure(data, lit);

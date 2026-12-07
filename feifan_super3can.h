@@ -104,16 +104,17 @@ static bool feifanS3Snap(uint8_t kind) {
   }
 }
 
-static bool feifanS3Tx(uint16_t id, const uint8_t *data, uint8_t len, uint8_t repeat) {
-  if (!data || len == 0 || len > 8) return false;
-  twai_message_t m = {};
-  m.identifier = id;
-  m.data_length_code = len;
-  m.flags = 0;
+static bool feifanS3TxBus(uint8_t bus, uint16_t id, const uint8_t *data, uint8_t len, uint8_t repeat) {
+  if (!data || len == 0 || len > 8 || repeat == 0) return false;
+  if (!p4CanAllRunning() || canTxAdministrativeHold || canUsbPassive()) return false;
+  CanFrame m = {};
+  m.bus = bus;
+  m.can_id = id;
+  m.can_dlc = len;
   for (uint8_t i = 0; i < len; i++) m.data[i] = data[i];
   bool ok = false;
   for (uint8_t i = 0; i < repeat; i++) {
-    if (p4CanSendB(&m) == ESP_OK) {
+    if (p4CanSendFrame(&m) == ESP_OK) {
       ok = true;
       s3TxOk++;
     } else {
@@ -121,6 +122,10 @@ static bool feifanS3Tx(uint16_t id, const uint8_t *data, uint8_t len, uint8_t re
     }
   }
   return ok;
+}
+
+static bool feifanS3Tx(uint16_t id, const uint8_t *data, uint8_t len, uint8_t repeat) {
+  return feifanS3TxBus(P4_CHASSIS, id, data, len, repeat);
 }
 
 // ── 0x339 SERVICE：一次性动作，无需 stock 帧 ────────────────────
@@ -170,15 +175,15 @@ static bool feifanS3Set(uint8_t kind, bool on, const char *&note) {
 }
 
 // ── stock 帧观察与覆写 ─────────────────────────────────────────
-// 由 can_runtime.h 的 CAN B 分发表调用；只有开关打开时才产生 TX。
-static void feifanS3Observe(uint16_t id, const uint8_t *d, uint8_t n) {
+// BODY 帧（0x3C2/0x229/0x678）传 bus=P4_BODY，CHASSIS 帧（0x118/0x257/0x2B6/0x334）传 bus=P4_CHASSIS。
+static void feifanS3Observe(uint8_t bus, uint16_t id, const uint8_t *d, uint8_t n) {
   if (!d || n == 0) return;
   // 全关时零开销退出：不记录、不发帧。
   if (!feifanS3AnyOn()) return;
   switch (id) {
   // 0x2B6 ESP_status：原工程收帧后按 100 ms 窗口发 2 帧、共 3 轮
   case 0x2B6: {
-    if (n < 3 || s3BurstCount >= 3) return;
+    if (bus != P4_CHASSIS || n < 3 || s3BurstCount >= 3) return;
     const bool offroad = s3OffroadOn;
     const bool espOff = s3EspOffOn;
     if (!offroad && !espOff) return;
@@ -190,7 +195,7 @@ static void feifanS3Observe(uint16_t id, const uint8_t *d, uint8_t n) {
 
   // 0x334 UI_powertrainControl：狂暴 = 功率限值拉满（原工程 byte0 = 0xFF）
   case 0x334: {
-    if (!s3BoostOn || n < 8) return;
+    if (bus != P4_CHASSIS || !s3BoostOn || n < 8) return;
     uint8_t out[8];
     for (uint8_t i = 0; i < 8; i++) out[i] = d[i];
     out[0] = 0xFF;  // 不限功率 + 踏板最激进 + 回收回填
@@ -199,10 +204,11 @@ static void feifanS3Observe(uint16_t id, const uint8_t *d, uint8_t n) {
     return;
   }
 
-  // 0x229 SCCM_gearControl：拿到 stock 计数器，满足条件时用对应表的 payload 覆写
-  case 0x229: {
-    if (n < 3) return;
-    s3GearIdx = (uint8_t)(d[1] & 0x0F);
+  // 0x229 SCCM_gearControl（V12）与 0x678（V13/V14）：均在 BODY 总线收发
+  case 0x229:
+  case 0x678: {
+    if (bus != P4_BODY) return;
+    if (id == 0x229 && n >= 3) s3GearIdx = (uint8_t)(d[1] & 0x0F);
     if (!s3GearOn) return;
     const uint8_t req = s3GearReq;
     if (req == 0) return;
@@ -212,39 +218,53 @@ static void feifanS3Observe(uint16_t id, const uint8_t *d, uint8_t n) {
     }
     const uint32_t now = (uint32_t)millis();
     if (s3LastGearTxMs && (uint32_t)(now - s3LastGearTxMs) < 400u) return;
-    const uint8_t *payload = nullptr;
-    if (s3GearState == 1 && req == 1) payload = S3_GEAR_R[s3GearIdx];       // P 上拨 → R
-    else if (s3GearState == 1 && req == 2) payload = S3_GEAR_D[s3GearIdx];  // P 下拨 → D
-    else if (s3GearState == 4 && req == 1) payload = S3_GEAR_R[s3GearIdx];  // D 上拨 → R
-    else if (s3GearState == 2) payload = S3_GEAR_D[s3GearIdx];              // R → D
-    else if (s3GearState == 3) payload = S3_GEAR_D[s3GearIdx];              // N → D
-    s3GearReq = 0;
-    if (payload && feifanS3Tx(0x229, payload, 3, 1)) s3LastGearTxMs = now;
+    gearshift::Target target = gearshift::Target::None;
+    if (s3GearState == 1 && req == 1) target = gearshift::Target::Reverse;       // P 上拨 → R
+    else if (s3GearState == 1 && req == 2) target = gearshift::Target::Drive;  // P 下拨 → D
+    else if (s3GearState == 4 && req == 1) target = gearshift::Target::Reverse;  // D 上拨 → R
+    else if (s3GearState == 2) target = gearshift::Target::Drive;              // R → D
+    else if (s3GearState == 3) target = gearshift::Target::Drive;              // N → D
+    if (target == gearshift::Target::None) { s3GearReq = 0; return; }
+    if (id == 0x229 && n >= 3) {
+      const uint8_t *payload = (target == gearshift::Target::Reverse) ? S3_GEAR_R[s3GearIdx] : S3_GEAR_D[s3GearIdx];
+      s3GearReq = 0;
+      if (feifanS3TxBus(P4_BODY, 0x229, payload, 3, 1)) s3LastGearTxMs = now;
+    } else if (id == 0x678 && n >= 7) {
+      uint8_t out678[8] = {};
+      for (uint8_t i = 0; i < 7; i++) out678[i] = d[i];
+      if (gearshift::editGear678(out678, 7, target)) {
+        s3GearReq = 0;
+        if (feifanS3TxBus(P4_BODY, 0x678, out678, 7, 1)) s3LastGearTxMs = now;
+      }
+    }
     return;
   }
 
   // 0x118 ID118GearPTO：挡位 bit21~23，原工程 gear_flag 1=P 2=R 3=N 4=D
   case 0x118: {
-    if (n < 3) return;
+    if (bus != P4_CHASSIS || n < 3) return;
     const uint8_t raw = (uint8_t)((d[2] >> 5) & 0x07);
     s3GearState = (raw >= 1 && raw <= 4) ? raw : 0;
     return;
   }
 
-  // 0x257 ID257VCFRONT_status：byte3 车速，原工程以 <= 8 作为换挡安全门限
+  // 0x257 DI_speed：12-bit 编码 (raw12 - 500) * 0.08 km/h
   case 0x257: {
-    if (n < 4) return;
-    s3SpeedKph = d[3];
+    if (bus != P4_CHASSIS || n < 4) return;
+    const uint16_t raw12 = (uint16_t)((d[1] >> 4) | ((uint16_t)d[2] << 4));
+    if (raw12 == 4095u) { s3SpeedKph = 0xFFu; return; }
+    const int32_t centiKph = ((int32_t)raw12 - 500) * 8;
+    const int32_t absKph = (centiKph < 0 ? -centiKph : centiKph) / 100;
+    s3SpeedKph = (uint8_t)(absKph > 250 ? 250 : absKph);
     return;
   }
 
-  // 0x3C2 VCLEFT_switchStatus mux1：右滚轮滚动量（6-bit signed，byte3）
+  // 0x3C2 VCLEFT_switchStatus mux1：在 BODY 总线上，右滚轮滚动量（6-bit signed，byte3 低 6 位）
   case 0x3C2: {
-    if (n < 8 || (d[0] & 0x03) != 0x01) return;
+    if (bus != P4_BODY || n < 8 || (d[0] & 0x03) != 0x01) return;
     if (!s3GearOn) return;
-    uint8_t raw = d[3];
-    int8_t ticks = (int8_t)raw;
-    if (raw & 0x20) ticks = (int8_t)(raw - 64);
+    const uint8_t raw = d[3] & 0x3Fu;
+    const int8_t ticks = (raw & 0x20u) ? (int8_t)((int8_t)raw - 64) : (int8_t)raw;
     if (ticks > 0) s3GearReq = 1;       // 上拨
     else if (ticks < 0) s3GearReq = 2;  // 下拨
     return;

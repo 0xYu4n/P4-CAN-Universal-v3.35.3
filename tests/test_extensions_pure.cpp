@@ -18,17 +18,22 @@ static constexpr uint8_t P4_PARTY = 2;
 int main() {
   // 1. Tesla BLE TPMS Manufacturer Data (0x022B) - asleep vs awake
   {
-    const uint8_t asleep[8] = {0x2B, 0x02, 0x04, 0x00, 0x00, 0x00, 0xB8, 0x0B}; // 3000 mV
+    const uint8_t asleep5[5] = {0x2B, 0x02, 0x01, 0xFE, 0x03};
     TpmsParsedReadingPure r{};
-    assert(tpmsParseMfrDataPure(asleep, sizeof(asleep), r));
+    assert(tpmsParseMfrDataPure(asleep5, sizeof(asleep5), r));
+    assert(r.protocol == TPMS_PROTO_TESLA_BLE && !r.awake && !r.hasMeasurement && !r.hasBattery);
+
+    const uint8_t asleep10[10] = {0x2B, 0x02, 0x01, 0xFE, 0x04, 0x00, 0x00, 0x00, 0xB8, 0x0B}; // 3000 mV
+    r = {};
+    assert(tpmsParseMfrDataPure(asleep10, sizeof(asleep10), r));
     assert(r.protocol == TPMS_PROTO_TESLA_BLE && !r.awake && !r.hasMeasurement);
     assert(r.hasBattery && r.batteryMv == 3000 && r.batteryPct > 0);
 
     // 350 abs kPa (250 gauge kPa = 2.50 bar), 75 raw -> 25 C, 2900 mV
     const uint16_t rawAbs = 350u;
     const uint16_t mv = 2900u;
-    const uint8_t awake[8] = {
-      0x2B, 0x02, 0x07,
+    const uint8_t awake[10] = {
+      0x2B, 0x02, 0x01, 0xFE, 0x07,
       (uint8_t)(rawAbs & 0xFFu), (uint8_t)(rawAbs >> 8),
       75u,
       (uint8_t)(mv & 0xFFu), (uint8_t)(mv >> 8)

@@ -27,6 +27,7 @@ static gearhintv12live::BrakeSteeringTracker gearShiftBrakeSteeringTracker;
 static gearhintv12live::RadarSteeringTracker gearShiftRadarSteeringTracker;
 static gearhintv12live::PrearmResult gearShiftLastPrearm;
 static uint32_t gearShiftLastPrearmMs = 0;
+static uint32_t gearShiftCreepBrakeStartMs = 0;
 static gearhintv12live::Inputs gearShiftLastInputs;
 
 // P-gear physical brake-light sync. The CAN shift request must not fire on the
@@ -272,6 +273,21 @@ static inline void gearShiftServiceTick() {
   const bool brakePressed = safety.driverBrake == 2;
   const bool physicalBrakeEdge = gearShiftBrakeEpochTracker.update(
       brakePressed, safety.driverBrake == 1 || safety.driverBrake == 2);
+  const CreepPedalTorqueObserver creepCopy = gearCreepPedalTorqueObserver;
+  const bool rodFresh = creepCopy.brakeRodSeen &&
+      static_cast<uint32_t>(now - creepCopy.brakeRodMs) < 500u;
+  const bool torqueFresh = creepCopy.steeringTorqueSeen &&
+      static_cast<uint32_t>(now - creepCopy.steeringTorqueMs) < 500u;
+  safety.brakeRodMmX100 = rodFresh ? creepCopy.brakeRodMmX100 : -1;
+  liveInputs.brakeRodMmX100 = safety.brakeRodMmX100;
+  liveInputs.steeringTorqueValid = torqueFresh;
+  liveInputs.steeringTorqueCentiNm = torqueFresh ? creepCopy.steeringTorqueCentiNm : 0;
+  const bool creepDepthOk = (cfg.stoppingMode != gearshift::StoppingMode::Creep) ||
+      (safety.brakeRodMmX100 < 0 || safety.brakeRodMmX100 >= 800);
+  if (!brakePressed || !creepDepthOk) gearShiftCreepBrakeStartMs = 0;
+  else if (physicalBrakeEdge || gearShiftCreepBrakeStartMs == 0) gearShiftCreepBrakeStartMs = now ? now : 1u;
+  safety.brakeHoldMs = (brakePressed && creepDepthOk && gearShiftCreepBrakeStartMs != 0u)
+      ? static_cast<uint32_t>(now - gearShiftCreepBrakeStartMs) : 0u;
   // Real physical brake lamp from the body bus (0x3E2 / 0x3E3 brakeLightStatus).
   // Unknown (-1) when the frame has not been seen within 1 s.
   const BrakeLightObserver brakeLightCopy = gearShiftBrakeLightObserver;
@@ -354,6 +370,7 @@ static inline void gearShiftServiceTick() {
           activeVehicleProfile==VEHICLE_MODEL_Y_JUNIPER,
           activeVehicleProfile==VEHICLE_MODEL_Y_LEGACY,cfg.protocol);
       liveCfg.parkSteeringLeftIsNegative=true;
+      liveCfg.creepMode=(cfg.stoppingMode==gearshift::StoppingMode::Creep);
       liveCfg.maxSpeedKph=cfg.maxSpeedKph; liveCfg.hardCutSpeedKph=cfg.hardCutSpeedKph;
       liveCfg.cooldownMs=cfg.cooldownMs; liveCfg.pConfirmDeg=cfg.parkConfirmDeg;
       liveCfg.drConfirmDeg=cfg.driveReverseConfirmDeg; liveCfg.obstacleDeg=cfg.obstacleConfirmDeg;

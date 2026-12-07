@@ -2450,14 +2450,7 @@ static void httpWifiUplinkScan() {
 // ─── 链路心跳看门狗 ──────────────────────────────────────────
 // 四条候选心跳（0x353 / 0x3F8 / 0x3FD / 0x399）各自的最大间隔与掉线次数。
 // 屏幕黑屏时哪条掉、掉多久，就是哪一层在重启。
-static void httpLinkWatch() {
-  server.send(200, "application/json", linkWatchStatusJson());
-}
-
-static void httpLinkWatchReset() {
-  linkWatchClear();
-  server.send(200, "application/json", linkWatchStatusJson());
-}
+// Service mode handlers continue below.
 
 // ─── S3XY BLE multi-device HTTP ──────────────────────────────
 static void httpS3xyStats() {
@@ -3606,7 +3599,7 @@ static String v3FeaturePolicyJson() {
   jw.boolean("banned", bannedCar);
   jw.boolean("tlsscRestore", tlsscRestoreEnabled);
   writeProfileCapabilityJson(jw);
-  jw.boolean("s3xy", s3xyBluetoothMasterIsEnabled());
+  jw.boolean("s3xy", s3xyFeatureEnabled);
   jw.finish();
   return j;
 }
@@ -3707,6 +3700,57 @@ static void httpIsaSuppressionControlUpdate() {
     return;
   }
   server.send(200, "application/json", isaSuppressionControlJson());
+}
+
+static String summonRangeUnlockJson() {
+  const uint32_t now = (uint32_t)millis();
+  portENTER_CRITICAL(&summonRangeMux);
+  const bool enabled = summonRangeEnabled;
+  const bool carValid = summonRangeCarPosValid;
+  const uint32_t carAge = carValid ? (uint32_t)(now - summonRangeCarPosMs) : UINT32_MAX;
+  const uint32_t carRx = summonRangeCarPosRx;
+  const bool phoneValid = summonRangePhoneStockValid;
+  const uint32_t phoneAge = phoneValid ? (uint32_t)(now - summonRangePhoneStockMs) : UINT32_MAX;
+  const uint32_t phoneRx = summonRangePhoneStockRx;
+  const uint32_t goalRx = summonRangeGoalRx;
+  const uint32_t txOk = summonRangeTxOk;
+  const uint32_t txFail = summonRangeTxFail;
+  portEXIT_CRITICAL(&summonRangeMux);
+  String json;
+  JsonWriterArduino jw(json);
+  jw.boolean("enabled", enabled);
+  jw.boolean("supported", summonRangeSupported());
+  jw.boolean("active", enabled && summonRangeSupported() && carValid && carAge <= SUMMON_RANGE_STALE_MS && phoneValid && phoneAge <= SUMMON_RANGE_STALE_MS);
+  jw.boolean("carPosValid", carValid && carAge <= SUMMON_RANGE_STALE_MS);
+  jw.boolean("phonePosValid", phoneValid && phoneAge <= SUMMON_RANGE_STALE_MS);
+  jw.u32("carPosRx", carRx);
+  jw.u32("phonePosRx", phoneRx);
+  jw.u32("goalRx", goalRx);
+  jw.u32("txOk", txOk);
+  jw.u32("txFail", txFail);
+  jw.finish();
+  return json;
+}
+
+static void httpSummonRangeUnlockConfig() {
+  server.send(200, "application/json", summonRangeUnlockJson());
+}
+
+static void httpSummonRangeUnlockUpdate() {
+  bool enabled;
+  if (server.args() != 1 || !httpBoolArg("enabled", enabled)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid enabled\"}");
+    return;
+  }
+  if (enabled && !summonRangeSupported()) {
+    server.send(409, "application/json", "{\"ok\":false,\"error\":\"Summon range unlock unavailable for current profile\"}");
+    return;
+  }
+  if (!summonRangeControlApply(enabled)) {
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"save failed\"}");
+    return;
+  }
+  server.send(200, "application/json", summonRangeUnlockJson());
 }
 
 static String continuousApControlJson(){
@@ -4081,8 +4125,30 @@ static void httpFeatureS3xy() {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid enabled\"}");
     return;
   }
-  if (enabled) httpS3xyBluetoothEnable();
-  else httpS3xyBluetoothDisable();
+  Preferences prefs;
+  if (!prefs.begin("features", false)) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"nvs open failed\"}");
+    return;
+  }
+  const bool wrote = prefs.putBool("s3xyFeat", enabled) == 1u;
+  prefs.end();
+  if (!wrote) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"nvs write failed\"}");
+    return;
+  }
+  s3xyFeatureEnabled = enabled;
+  // 打开 S3XY 按键时若底层蓝牙未开，自动拉起蓝牙任务；关闭 S3XY 按键时不强制关闭蓝牙总开关，避免影响 BLE 胎压等模块
+  if (enabled && !s3xyBluetoothMasterIsEnabled() && p4CanGpioValid) {
+    if (!s3xyBluetoothMasterPersist(true)) {
+      server.send(500, "application/json", "{\"ok\":false,\"error\":\"ble nvs write failed\"}");
+      return;
+    }
+    if (!s3xyTaskHandle) {
+      xTaskCreatePinnedToCore(s3xyMapperTask, "s3xyMap", 8192, nullptr, 1, &s3xyTaskHandle, 0);
+    }
+    s3xyRuntimeRearmAutoReconnect();
+  }
+  server.send(200, "application/json", v3FeaturePolicyJson());
 }
 
 // CAN GPIO configuration: boot-only pins, complete checked record and no hot apply.
@@ -7092,8 +7158,6 @@ static void webTask(void *arg) {
   server.on("/api/wifi/uplink", HTTP_GET, httpWifiUplink);
   server.on("/api/wifi/uplink", HTTP_POST, httpWifiUplink);
   server.on("/api/wifi/uplink/scan", HTTP_GET, httpWifiUplinkScan);
-  server.on("/api/diag/link-watch", HTTP_GET, httpLinkWatch);
-  server.on("/api/diag/link-watch/reset", HTTP_POST, httpLinkWatchReset);
   server.on("/api/ota/status", HTTP_GET, httpOtaStatus);
   server.on("/update", HTTP_POST, httpOtaFinish, httpOtaUpload);
 
@@ -7132,6 +7196,10 @@ static void webTask(void *arg) {
               httpIsaSuppressionControlConfig);
     server.on("/api/isa-suppression/config", HTTP_POST,
               httpIsaSuppressionControlUpdate);
+    server.on("/api/summon-range-unlock/config", HTTP_GET,
+              httpSummonRangeUnlockConfig);
+    server.on("/api/summon-range-unlock/config", HTTP_POST,
+              httpSummonRangeUnlockUpdate);
     server.on("/api/summon/stats", HTTP_GET, httpSummonStats);
     server.on("/api/summon/tlssc-enable", HTTP_POST, httpSummonTlsscEnable);
     server.on("/api/summon/tlssc-disable", HTTP_POST, httpSummonTlsscDisable);

@@ -62,7 +62,7 @@ struct SeatMemoryRuntime {
 static SeatMemoryRuntime seatMemState;
 
 static inline bool seatMemoryTxSupported() {
-  return !activeProfileIsYl() && P4_LIGHTING_BODY_TX_SUPPORTED();
+  return P4_LIGHTING_BODY_TX_SUPPORTED();
 }
 
 static inline void seatMemoryPackSlotWords(const SeatAxesPure &s, uint16_t words[5]) {
