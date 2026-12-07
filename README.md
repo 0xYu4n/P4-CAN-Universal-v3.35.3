@@ -20,6 +20,7 @@ Roughly 95% of this firmware is other people's work. This branch only adds a han
 | --- | --- | --- | --- |
 | [P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock) `v3.35.3` | [@06066060606060](https://github.com/06066060606060) | **Main upstream**: 3-bus CAN framework, vehicle profiles, R79 / 0x3FD injection, TLSSC, all AP-related features, lighting module, dashboard skeleton, zh-CN translation | GPL-3.0 |
 | [P4Can-automatic-shifting](https://github.com/kl79613/P4Can-automatic-shifting) `f3a16437` (2026-11-20) | [@kl79613](https://github.com/kl79613) | SmartShift automatic gear selection: `gear_shift_pure.h`, `gear_shift_policy_pure.h`, `gear_hint_v12_live_pure.h`, `gear_hint_display_runtime.h` (core files unmodified — only a TX barrier and config persistence were adapted) | See upstream repo |
+| [P4can-universal-noreboot-plus](https://github.com/VictorHall6055/P4can-universal-noreboot-plus) | [@VictorHall6055](https://github.com/VictorHall6055) | Dedicated task-notify preemption architecture for TLSSC no-reboot (`tlssc_norestart.h`), wireless & C5/C6 runtime optimizations | See upstream repo |
 | [espressif/esp-idf](https://github.com/espressif/esp-idf) `v5.5.5` → `9fd7cb7` | Espressif | ECC fix in `third_party/tinycrypt/` (see [issue #19002](https://github.com/espressif/esp-idf/issues/19002)); sha256 provenance in `third_party/tinycrypt/UPSTREAM.json` | Apache-2.0 |
 | [Arduino-ESP32](https://github.com/espressif/arduino-esp32) `3.3.12` | Espressif | Toolchain and the `esp32p4` board definition | LGPL-2.1 / Apache-2.0 |
 
@@ -165,6 +166,7 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 | --- | --- | --- | --- |
 | [P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock) `v3.35.3` | [@06066060606060](https://github.com/06066060606060) | **主上游**：三路 CAN 框架、车辆档案、R79/0x3FD 注入、TLSSC、AP 相关全部功能、灯光模块、Web 面板骨架、zh-CN 翻译 | GPL-3.0 |
 | [P4Can-automatic-shifting](https://github.com/kl79613/P4Can-automatic-shifting) `f3a16437`（2026-11-20） | [@kl79613](https://github.com/kl79613) | SmartShift 自动换挡：`gear_shift_pure.h`、`gear_shift_policy_pure.h`、`gear_hint_v12_live_pure.h`、`gear_hint_display_runtime.h`（核心文件未改，只做了 TX 屏障与配置持久化适配） | 见上游仓库 |
+| [P4can-universal-noreboot-plus](https://github.com/VictorHall6055/P4can-universal-noreboot-plus) | [@VictorHall6055](https://github.com/VictorHall6055) | 独立任务通知即时抢占的 TLSSC 免重启思路（`tlssc_norestart.h`）、无线与 C5/C6 运行时优化参考 | 见上游仓库 |
 | [espressif/esp-idf](https://github.com/espressif/esp-idf) `v5.5.5` → `9fd7cb7` | Espressif | `third_party/tinycrypt/` 的 ECC 修复（对应 [issue #19002](https://github.com/espressif/esp-idf/issues/19002)），sha256 溯源见 `third_party/tinycrypt/UPSTREAM.json` | Apache-2.0 |
 | [Arduino-ESP32](https://github.com/espressif/arduino-esp32) `3.3.12` | Espressif | 编译工具链与 `esp32p4` board 定义 | LGPL-2.1 / Apache-2.0 |
 
