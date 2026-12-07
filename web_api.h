@@ -4258,6 +4258,7 @@ static void httpCanGpioSet() {
 // 只读扫描白名单引脚电平跳变（不发送 CAN 帧、不停止 CAN、不修改 NVS/外设复用）
 static void httpCanGpioScan() {
   uint8_t candPins[P4_CAN_GPIO_COUNT] = {};
+  bool pullupTouched[P4_CAN_GPIO_COUNT] = {};
   uint32_t edges[P4_CAN_GPIO_COUNT] = {};
   unsigned candCount = 0u;
   const P4CanGpioMap active = p4CanGpioActiveMap();
@@ -4266,15 +4267,23 @@ static void httpCanGpioScan() {
   for (unsigned pin = 0; pin < P4_CAN_GPIO_COUNT; ++pin) {
     if (!p4CanGpioPinAllowedPure(pin)) continue;
     bool isActiveTx = false;
+    bool isActiveRx = false;
     if (activeRunning) {
       for (unsigned b = 0; b < 3u; ++b) {
         if (active.tx[b] == pin) { isActiveTx = true; break; }
+        if (active.rx[b] == pin) { isActiveRx = true; break; }
       }
     }
     if (isActiveTx) continue;
     (void)gpio_input_enable((gpio_num_t)pin);
+    // 非当前活跃 RX 引脚在扫描期开启内部弱上拉，屏蔽悬空引脚受邻近走线串扰产生的假跳变；
+    // 真实 CAN 收发器 RXD 为强推挽输出，不受弱上拉影响。扫描完毕立即关闭恢复。
+    if (!isActiveRx) {
+      if (gpio_pullup_en((gpio_num_t)pin) == ESP_OK) pullupTouched[candCount] = true;
+    }
     candPins[candCount++] = static_cast<uint8_t>(pin);
   }
+  esp_rom_delay_us(200);
 
   static constexpr unsigned kRounds = 10u;
   static constexpr int64_t kRoundUs = 15000;
@@ -4294,6 +4303,10 @@ static void httpCanGpioScan() {
       }
     }
     vTaskDelay(1);
+  }
+
+  for (unsigned i = 0; i < candCount; ++i) {
+    if (pullupTouched[i]) (void)gpio_pullup_dis((gpio_num_t)candPins[i]);
   }
 
   uint8_t hitPins[P4_CAN_GPIO_COUNT] = {};
