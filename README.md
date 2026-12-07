@@ -7,8 +7,8 @@ A customized fork of **P4-CAN Universal v3.35.3** by [@06066060606060](https://g
 The dashboard is a single-page web app embedded in the firmware (gzip-compressed into flash). Open it from a phone connected to the board's access point.
 
 - Upstream: [06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock) (GPL-3.0)
-- Releases (latest tag `v3.35.3-amen.9`): `P4-CAN-Universal-v3.35.3.ino.bin` for OTA, `P4-CAN-Universal-v3.35.3.ino.merged.bin` (32 MB, full flash image, flash at `0x0`) for USB/esptool
-- Since `v3.35.3-amen.9`: secondary CAN `0x219` TPMS source with sensor battery, front fog follow strobe on BODY `0x273`, and a 6 s active BLE TPMS scan
+- Releases (latest tag `v3.35.3-amen.10`): `P4-CAN-Universal-v3.35.3-OTA.bin` for OTA, `P4-CAN-Universal-v3.35.3-FULL-32M.bin` (32 MB, full flash image, flash at `0x0`) for USB/esptool
+- Since `v3.35.3-amen.10`: DAS takeover safety backoff for `0x370` torque injection, phase-synced low-beam & front-fog follow strobe, manual front-fog toggle & continuous rear-fog strobe gesture, dedicated task-notify preemption for TLSSC no-reboot, Bluetooth/S3XY switch decoupling, TPMS fake-beacon filtering, and unified bilingual `dashboard_source.html` (deprecated `zh-CN/` overlay removed)
 
 ---
 
@@ -115,7 +115,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=32M
 
 > Do not use `--output-dir` pointed at an old directory: it will not overwrite the previous artefacts and it is easy to flash the wrong build. Always check the timestamp of `build/*.ino.bin` afterwards.
 
-A full build takes 20–30 minutes. Current release (`v3.35.3-amen.9`): sketch 1,924,400 B (40 %), app image 1,925,104 B.
+A full build takes 20–30 minutes. Current release (`v3.35.3-amen.10`): sketch 1,929,186 B (40 %), app image 1,929,888 B.
 
 ## Flash
 
@@ -152,10 +152,11 @@ GNU GPL v3 or later (`LICENSE`), matching upstream. Redistributing this firmware
 
 基于**上游 P4-CAN Universal v3.35.3** 的定制分支，运行在 **ESP32-P4 + C6 + 3 × SN65HVD230** 三路 CAN 一体板上，服务于 Tesla Model 3 / Model Y（老款与焕新版）。
 
-面板是内嵌在固件里的单页 Web 应用（gzip 后写入 flash），纯中文界面，手机连上板子热点即可打开。
+面板是内嵌在固件里的单页双语 Web 应用（`dashboard_source.html` 经 gzip 后写入 flash），支持中文 / English 实时切换，手机连上板子热点即可打开。
 
 - 上游主项目：[06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock)（GPL-3.0）
-- 发布包（最新标签 `v3.35.3-amen.9`）：`P4-CAN-Universal-v3.35.3.ino.bin` 用于 OTA；`P4-CAN-Universal-v3.35.3.ino.merged.bin`（32 MB 整片镜像，从 `0x0` 写入）用于 USB 刷写
+- 发布包（最新标签 `v3.35.3-amen.10`）：`P4-CAN-Universal-v3.35.3-OTA.bin` 用于 OTA；`P4-CAN-Universal-v3.35.3-FULL-32M.bin`（32 MB 整片镜像，从 `0x0` 写入）用于 USB 刷写
+- 自 `v3.35.3-amen.10` 起：新增 `0x399` 红手紧急接管时 `0x370` 扭矩注入安全退避保护；修复近光/前雾灯跟随爆闪相位交替问题；新增前雾灯手动开关（首页首位与灯光面板）及后雾灯手势持续爆闪（上滚停止）；TLSSC 免重启升级为独立高优任务即时抢占；解耦无线蓝牙与 S3XY 按键开关；加固 TPMS CAN 路由与伪 `0x022B` 过滤；移除弃用的 `zh-CN/` 覆盖文件，统一使用双语 `dashboard_source.html`
 - 自 `v3.35.3-amen.9` 起：新增 CAN `0x219` 胎压第二来源（含传感器电压）、BODY `0x273` 前雾灯跟随爆闪、蓝牙胎压一次性扫描改为 6 秒主动扫描
 
 ## 上游项目与致谢
@@ -257,7 +258,7 @@ arduino-cli compile --fqbn "esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=32M
 
 > 注意：不要用 `--output-dir` 输出到旧目录，它不会覆盖旧产物，容易把上一版刷进去。编译完核对 `build/*.ino.bin` 的时间戳。
 
-全量编译约 20–30 分钟。当前发布包（`v3.35.3-amen.9`）：Sketch 1,924,400 B，app 镜像 1,925,104 B。
+全量编译约 20–30 分钟。当前发布包（`v3.35.3-amen.10`）：Sketch 1,929,186 B，app 镜像 1,929,888 B。
 
 ## 刷写
 
