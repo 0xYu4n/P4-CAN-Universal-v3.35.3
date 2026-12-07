@@ -4255,6 +4255,90 @@ static void httpCanGpioSet() {
   delay(250);
   restartP4CanSafely();
 }
+// 只读扫描白名单引脚电平跳变（不发送 CAN 帧、不停止 CAN、不修改 NVS/外设复用）
+static void httpCanGpioScan() {
+  uint8_t candPins[P4_CAN_GPIO_COUNT] = {};
+  uint32_t edges[P4_CAN_GPIO_COUNT] = {};
+  unsigned candCount = 0u;
+  const P4CanGpioMap active = p4CanGpioActiveMap();
+  const bool activeRunning = p4CanGpioValid && !p4CanGpioCanStopped();
+
+  for (unsigned pin = 0; pin < P4_CAN_GPIO_COUNT; ++pin) {
+    if (!p4CanGpioPinAllowedPure(pin)) continue;
+    bool isActiveTx = false;
+    if (activeRunning) {
+      for (unsigned b = 0; b < 3u; ++b) {
+        if (active.tx[b] == pin) { isActiveTx = true; break; }
+      }
+    }
+    if (isActiveTx) continue;
+    (void)gpio_input_enable((gpio_num_t)pin);
+    candPins[candCount++] = static_cast<uint8_t>(pin);
+  }
+
+  static constexpr unsigned kRounds = 10u;
+  static constexpr int64_t kRoundUs = 15000;
+  for (unsigned r = 0; r < kRounds; ++r) {
+    uint8_t prev[P4_CAN_GPIO_COUNT] = {};
+    for (unsigned i = 0; i < candCount; ++i) {
+      prev[i] = static_cast<uint8_t>(gpio_get_level((gpio_num_t)candPins[i]));
+    }
+    const int64_t deadline = esp_timer_get_time() + kRoundUs;
+    while (esp_timer_get_time() < deadline) {
+      for (unsigned i = 0; i < candCount; ++i) {
+        const uint8_t cur = static_cast<uint8_t>(gpio_get_level((gpio_num_t)candPins[i]));
+        if (cur != prev[i]) {
+          edges[i]++;
+          prev[i] = cur;
+        }
+      }
+    }
+    vTaskDelay(1);
+  }
+
+  uint8_t hitPins[P4_CAN_GPIO_COUNT] = {};
+  uint32_t hitEdges[P4_CAN_GPIO_COUNT] = {};
+  unsigned hitCount = 0u;
+  for (unsigned i = 0; i < candCount; ++i) {
+    if (edges[i] >= 50u) {
+      hitPins[hitCount] = candPins[i];
+      hitEdges[hitCount] = edges[i];
+      hitCount++;
+    }
+  }
+  for (unsigned i = 0; i < hitCount; ++i) {
+    for (unsigned j = i + 1u; j < hitCount; ++j) {
+      if (hitEdges[j] > hitEdges[i]) {
+        const uint32_t te = hitEdges[i]; hitEdges[i] = hitEdges[j]; hitEdges[j] = te;
+        const uint8_t tp = hitPins[i]; hitPins[i] = hitPins[j]; hitPins[j] = tp;
+      }
+    }
+  }
+
+  const unsigned reportHits = hitCount < 6u ? hitCount : 6u;
+  const P4CanGpioMap suggested = p4CanGpioSuggestFromHitsPure(
+      hitPins, hitCount, p4CanGpioValid ? active : p4CanGpioDefaultsPure());
+
+  String hitsJson = "[";
+  for (unsigned i = 0; i < reportHits; ++i) {
+    if (i) hitsJson += ',';
+    char item[48];
+    snprintf(item, sizeof(item), "{\"pin\":%u,\"edges\":%lu}",
+             (unsigned)hitPins[i], (unsigned long)hitEdges[i]);
+    hitsJson += item;
+  }
+  hitsJson += ']';
+
+  String json;
+  json.reserve(360);
+  JsonWriterArduino jw(json);
+  jw.boolean("ok", true);
+  jw.u32("durationMs", kRounds * 15u);
+  jw.raw("hits", hitsJson);
+  jw.raw("suggested", p4CanGpioMapJson(suggested));
+  jw.finish();
+  server.send(200, "application/json", json);
+}
 // End CAN GPIO configuration.
 // ─── 独立抓包（/api/capture/*）────────────────────────────────────────────
 static const char *ffCapBusName(uint8_t bus) {
@@ -7153,6 +7237,8 @@ static void webTask(void *arg) {
   server.on("/api/system/reboot", HTTP_POST, httpRebootP4Can);
   server.on("/api/system/can-gpio", HTTP_GET, httpCanGpioStatus);
   server.on("/api/system/can-gpio", HTTP_POST, httpCanGpioSet);
+  server.on("/api/system/can-gpio/scan", HTTP_GET, httpCanGpioScan);
+  server.on("/api/system/can-gpio/scan", HTTP_POST, httpCanGpioScan);
   server.on("/api/wifi/status", HTTP_GET, httpWifiStatus);
   server.on("/api/wifi/apply", HTTP_POST, httpWifiApply);
   server.on("/api/wifi/uplink", HTTP_GET, httpWifiUplink);

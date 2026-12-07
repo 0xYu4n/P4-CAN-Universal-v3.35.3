@@ -90,3 +90,95 @@ static inline bool p4CanGpioDecodePure(const uint8_t *bytes, size_t size, P4CanG
   out = candidate;
   return true;
 }
+
+static inline uint8_t p4CanGpioPickFreePinPure(const bool used[P4_CAN_GPIO_COUNT]) {
+  for (unsigned pin = 0; pin < P4_CAN_GPIO_COUNT; ++pin) {
+    if (p4CanGpioPinAllowedPure(pin) && !used[pin]) return static_cast<uint8_t>(pin);
+  }
+  return 0xFFu;
+}
+
+// 根据检测命中的高跳变 RX 候选引脚推导 3 路建议 TX/RX 映射，保证合法不重脚。
+static inline P4CanGpioMap p4CanGpioSuggestFromHitsPure(const uint8_t *hitPins,
+                                                        unsigned hitCount,
+                                                        const P4CanGpioMap &current) {
+  const P4CanGpioMap defaults = p4CanGpioDefaultsPure();
+  const P4CanGpioMap base = p4CanGpioMapValidPure(current) ? current : defaults;
+  P4CanGpioMap out = base;
+  if (!hitPins || hitCount == 0u) return out;
+
+  const unsigned candCount = hitCount < 3u ? hitCount : 3u;
+  uint8_t cands[3] = {0xFFu, 0xFFu, 0xFFu};
+  unsigned validCands = 0u;
+  for (unsigned i = 0; i < candCount; ++i) {
+    const uint8_t p = hitPins[i];
+    if (p4CanGpioPinAllowedPure(p)) cands[validCands++] = p;
+  }
+  if (validCands == 0u) return out;
+
+  bool busAssigned[3] = {false, false, false};
+  bool candAssigned[3] = {false, false, false};
+  bool used[P4_CAN_GPIO_COUNT] = {};
+
+  // 先匹配当前配置或默认配置中已有的 RX 归位
+  for (unsigned pass = 0; pass < 2u; ++pass) {
+    const P4CanGpioMap &ref = (pass == 0u) ? base : defaults;
+    for (unsigned i = 0; i < validCands; ++i) {
+      if (candAssigned[i]) continue;
+      for (unsigned b = 0; b < 3u; ++b) {
+        if (!busAssigned[b] && cands[i] == ref.rx[b]) {
+          out.rx[b] = cands[i];
+          busAssigned[b] = true;
+          candAssigned[i] = true;
+          used[cands[i]] = true;
+          break;
+        }
+      }
+    }
+  }
+  // 剩余候选按引脚号升序填入未分配通道
+  for (unsigned i = 0; i < validCands; ++i) {
+    for (unsigned j = i + 1u; j < validCands; ++j) {
+      if (!candAssigned[i] && !candAssigned[j] && cands[j] < cands[i]) {
+        const uint8_t tmp = cands[i]; cands[i] = cands[j]; cands[j] = tmp;
+      }
+    }
+  }
+  for (unsigned i = 0; i < validCands; ++i) {
+    if (candAssigned[i]) continue;
+    for (unsigned b = 0; b < 3u; ++b) {
+      if (!busAssigned[b]) {
+        out.rx[b] = cands[i];
+        busAssigned[b] = true;
+        candAssigned[i] = true;
+        used[cands[i]] = true;
+        break;
+      }
+    }
+  }
+  // 未命中通道优先保留 base.rx
+  for (unsigned b = 0; b < 3u; ++b) {
+    if (busAssigned[b]) continue;
+    if (!used[base.rx[b]]) {
+      out.rx[b] = base.rx[b];
+    } else {
+      out.rx[b] = p4CanGpioPickFreePinPure(used);
+    }
+    used[out.rx[b]] = true;
+  }
+
+  // 为各通道选择 TX：优先沿用匹配 RX 的已知 TX，否则配对相邻奇偶引脚
+  for (unsigned b = 0; b < 3u; ++b) {
+    const uint8_t rx = out.rx[b];
+    uint8_t tx = 0xFFu;
+    if (rx == base.rx[b] && !used[base.tx[b]]) tx = base.tx[b];
+    else if (rx == defaults.rx[b] && !used[defaults.tx[b]]) tx = defaults.tx[b];
+    else if ((rx & 1u) != 0u && rx > 0u && p4CanGpioPinAllowedPure(rx - 1u) && !used[rx - 1u]) tx = static_cast<uint8_t>(rx - 1u);
+    else if (p4CanGpioPinAllowedPure(rx + 1u) && !used[rx + 1u]) tx = static_cast<uint8_t>(rx + 1u);
+    else if (!used[base.tx[b]]) tx = base.tx[b];
+    else tx = p4CanGpioPickFreePinPure(used);
+    out.tx[b] = tx;
+    if (tx < P4_CAN_GPIO_COUNT) used[tx] = true;
+  }
+  return p4CanGpioMapValidPure(out) ? out : base;
+}

@@ -1,4 +1,5 @@
 #pragma once
+#include <driver/gpio.h>
 #include <nvs.h>
 #include <string.h>
 #include "can_error_diag_macros.h"
