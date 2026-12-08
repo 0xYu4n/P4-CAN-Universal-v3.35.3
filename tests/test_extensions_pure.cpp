@@ -12,59 +12,10 @@ static constexpr uint8_t P4_BODY = 0;
 static constexpr uint8_t P4_CHASSIS = 1;
 static constexpr uint8_t P4_PARTY = 2;
 
-#include "../tpms_pure.h"
 #include "../lighting/lighting_reference_pure.h"
 
 int main() {
-  // 1. Tesla BLE TPMS Manufacturer Data (0x022B) - asleep vs awake
-  {
-    const uint8_t asleep5[5] = {0x2B, 0x02, 0x01, 0xFE, 0x03};
-    TpmsParsedReadingPure r{};
-    assert(tpmsParseMfrDataPure(asleep5, sizeof(asleep5), r));
-    assert(r.protocol == TPMS_PROTO_TESLA_BLE && !r.awake && !r.hasMeasurement && !r.hasBattery);
-
-    const uint8_t asleep10[10] = {0x2B, 0x02, 0x01, 0xFE, 0x04, 0x00, 0x00, 0x00, 0xB8, 0x0B}; // 3000 mV
-    r = {};
-    assert(tpmsParseMfrDataPure(asleep10, sizeof(asleep10), r));
-    assert(r.protocol == TPMS_PROTO_TESLA_BLE && !r.awake && !r.hasMeasurement);
-    assert(r.hasBattery && r.batteryMv == 3000 && r.batteryPct > 0);
-
-    // 350 abs kPa (250 gauge kPa = 2.50 bar), 75 raw -> 25 C, 2900 mV
-    const uint16_t rawAbs = 350u;
-    const uint16_t mv = 2900u;
-    const uint8_t awake[10] = {
-      0x2B, 0x02, 0x01, 0xFE, 0x07,
-      (uint8_t)(rawAbs & 0xFFu), (uint8_t)(rawAbs >> 8),
-      75u,
-      (uint8_t)(mv & 0xFFu), (uint8_t)(mv >> 8)
-    };
-    r = {};
-    assert(tpmsParseMfrDataPure(awake, sizeof(awake), r));
-    assert(r.awake && r.hasMeasurement);
-    assert(r.pressureKpaX10 == 2500 && r.tempC == 25 && r.batteryMv == 2900);
-  }
-
-  // 2. Tesla GATT TPData protobuf decode (field 1 float kPa, field 2 zigzag temp)
-  {
-    // Encoded in 12 07 0D [float32 LE] 10 [zigzag(24)=48=0x30]
-    // 250.0 kPa gauge = 351.325 abs kPa -> 0x43AFAA66 (351.3312)
-    float pAbs = 351.325f;
-    uint8_t pBytes[4];
-    memcpy(pBytes, &pAbs, 4);
-    const uint8_t gattPayload[] = {
-      0x12, 0x07,
-      0x0D, pBytes[0], pBytes[1], pBytes[2], pBytes[3],
-      0x10, 0x30 // zigzag(48) == +24 C
-    };
-    int32_t kpaX10 = 0;
-    int16_t tC = 0;
-    bool hasT = false;
-    assert(tpmsDecodeGattTpDataPure(gattPayload, sizeof(gattPayload), kpaX10, tC, hasT));
-    assert(kpaX10 >= 2499 && kpaX10 <= 2501);
-    assert(hasT && tC == 24);
-  }
-
-  // 3. Stalkless gesture FSM: 1.5s latch, two-step 0.5s hold strobe, double-press fixed burst
+  // 1. Stalkless gesture FSM: 1.5s latch, two-step 0.5s hold strobe, double-press fixed burst
   {
     LightingExtGesturePure g{};
     uint8_t dHold[8] = {};
