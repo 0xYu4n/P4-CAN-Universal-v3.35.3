@@ -6,7 +6,6 @@
 //   - 0x25D ID25DCP_status          : 充电口盖 (仅 P4_BODY，避免与 PARTY 0x25D 混淆)
 //   - 0x3F5 ID3F5VCFRONT_lighting   : 前照灯/前后雾灯/双闪指示只读状态 (P4_BODY)
 //   - 0x129 ID129SteeringAngle      : 方向盘转角 (0.1° 有符号) (CHASSIS / PARTY)
-//   - 0x31F ID31FTPMSsensors        : 车端 CAN 四轮胎压/温度兜底 (CHASSIS)
 //
 // 安全边界：本模块严格只读，不发任何 CAN 帧。
 // ─────────────────────────────────────────────────────────────
@@ -17,8 +16,8 @@
 #include "freertos/portmacro.h"
 
 struct FeifanBodySnapshot {
-  bool valid102, valid103, valid2E1, valid25D, valid3F5, valid129, valid31F;
-  uint32_t last102Ms, last103Ms, last2E1Ms, last25DMs, last3F5Ms, last129Ms, last31FMs;
+  bool valid102, valid103, valid2E1, valid25D, valid3F5, valid129;
+  uint32_t last102Ms, last103Ms, last2E1Ms, last25DMs, last3F5Ms, last129Ms;
   bool flOpen, frOpen, rlOpen, rrOpen;
   bool frunkOpen, trunkOpen, chargePortOpen;
   bool mirrorsFolded;
@@ -26,10 +25,6 @@ struct FeifanBodySnapshot {
   bool lowBeamOn, highBeamOn, frontFogOn, hazardOn;
   bool turnLeftOn, turnRightOn;
   int16_t steeringDeciDeg; // 0.1 deg, +left or +right per car calibration (magnitude used for cornering)
-  // CAN 0x219 / 0x31F TPMS [FL, FR, RL, RR]
-  uint16_t canTpmsKpa[4];    // 0.1 kPa * 10 stored as kPa x 10 (raw * 25 -> 0.025 bar = 2.5 kPa)
-  int16_t canTpmsTempC[4];
-  uint16_t canTpmsBattMv[4];
 };
 
 static portMUX_TYPE ffBodyMux = portMUX_INITIALIZER_UNLOCKED;
@@ -122,49 +117,6 @@ static inline void feifanBodyObserve(uint8_t bus, uint16_t id, uint8_t dlc,
       ffBodyState.valid129 = true;
       ffBodyState.last129Ms = stamp;
       ffBodyState.steeringDeciDeg = deciDeg;
-      portEXIT_CRITICAL(&ffBodyMux);
-    }
-    return;
-  }
-
-  if ((bus == P4_CHASSIS || bus == P4_BODY) && id == 0x219u && dlc >= 5u) {
-    const uint8_t loc = data[4] & 0x07u;
-    const uint8_t pr = data[1];
-    const uint8_t tr = data[2];
-    const uint8_t vb = data[3];
-    if (loc < 4u && (pr > 0u && pr < 0xFFu)) {
-      portENTER_CRITICAL(&ffBodyMux);
-      ffBodyState.valid31F = true;
-      ffBodyState.last31FMs = stamp;
-      ffBodyState.canTpmsKpa[loc] = (uint16_t)pr * 25u;
-      if (tr < 0xFFu) ffBodyState.canTpmsTempC[loc] = (int16_t)tr - 40;
-      if (vb < 0xFFu) ffBodyState.canTpmsBattMv[loc] = (uint16_t)(1500u + (uint16_t)vb * 10u);
-      portEXIT_CRITICAL(&ffBodyMux);
-    }
-    return;
-  }
-
-  if ((bus == P4_CHASSIS || bus == P4_BODY) && id == 0x31Fu && dlc >= 8u) {
-    bool anyPlausible = false;
-    uint16_t kpa10[4] = {};
-    int16_t tc[4] = {};
-    for (uint8_t w = 0; w < 4u; ++w) {
-      const uint8_t pr = data[w * 2u];
-      const uint8_t tr = data[w * 2u + 1u];
-      if (pr > 0u && pr < 0xFFu) {
-        kpa10[w] = (uint16_t)pr * 25u; // pr * 0.025 bar = pr * 2.5 kPa = pr * 25 (0.1 kPa)
-        anyPlausible = true;
-      }
-      tc[w] = (int16_t)tr - 40;
-    }
-    if (anyPlausible) {
-      portENTER_CRITICAL(&ffBodyMux);
-      ffBodyState.valid31F = true;
-      ffBodyState.last31FMs = stamp;
-      for (uint8_t w = 0; w < 4u; ++w) {
-        ffBodyState.canTpmsKpa[w] = kpa10[w];
-        ffBodyState.canTpmsTempC[w] = tc[w];
-      }
       portEXIT_CRITICAL(&ffBodyMux);
     }
     return;

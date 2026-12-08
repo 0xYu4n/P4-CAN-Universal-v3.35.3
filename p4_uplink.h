@@ -104,24 +104,19 @@ static void p4UpDisable() {
   p4UpSave();
   WiFi.disconnect(false, false);
   if (WiFi.getMode() != WIFI_AP) WiFi.mode(WIFI_AP);
+  p4NetworkSetApInternetRoute(false);
 }
 
-// AP 的 DHCP 下发上游 DNS。不做这一步，客户端能 ping IP 却解析不了域名。
+// AP 的 DHCP 下发上游网关与 DNS。仅在中继成功连通时启用，平时不下发以免手机断网。
 static void p4UpSyncDns() {
   esp_netif_t *sta = WiFi.STA.netif();
-  esp_netif_t *ap = WiFi.AP.netif();
-  if (!sta || !ap) return;
+  if (!sta) return;
   esp_netif_dns_info_t dns = {};
   if (esp_netif_get_dns_info(sta, ESP_NETIF_DNS_MAIN, &dns) != ESP_OK ||
       dns.ip.type != ESP_IPADDR_TYPE_V4 || dns.ip.u_addr.ip4.addr == 0) {
-    dns = {};
-    dns.ip.type = ESP_IPADDR_TYPE_V4;
     dns.ip.u_addr.ip4.addr = htonl(0x08080808u);  // 8.8.8.8 兜底
   }
-  esp_netif_dhcps_stop(ap);
-  esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
-                         &dns.ip.u_addr.ip4, sizeof(esp_ip4_addr_t));
-  esp_netif_dhcps_start(ap);
+  p4NetworkSetApInternetRoute(true, dns.ip.u_addr.ip4.addr);
 }
 
 static bool p4UpEnableNapt() {
@@ -191,8 +186,13 @@ static void p4UpLoop() {
     return;
   }
 
-  p4UpConnected = false;
-  p4UpNapt = false;
+  if (p4UpConnected) {
+    p4UpConnected = false;
+    p4UpNapt = false;
+    p4NetworkSetApInternetRoute(false);
+  } else {
+    p4UpNapt = false;
+  }
   // 行驶中：一次扫描都不发起，把射频完整留给 AP 的客户端。
   if (!parkedNow) return;
   // 刚挂 P 的静默期：手机这时候连 AP 不该被任何扫描打断。

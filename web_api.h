@@ -1372,6 +1372,7 @@ static void systemRecoveryWriteStatus(JsonWriterArduino &jw) {
   jw.string("busOffPersistError", canBusOffPersistErrorName(CAN_BUS_OFF_BUS_A_PURE));
   jw.endObject();
   jw.u32("rtcBootCount", (uint32_t)(rtcBootCount));
+  jw.string("resetReason", resetReasonName(esp_reset_reason()));
   jw.u32("runtimeStatsResetCount", (uint32_t)(runtimeStatsResetCount));
   jw.u32("runtimeStatsLastResetMs", (uint32_t)(runtimeStatsLastResetMs));
   jw.u32("canHardReinit", (uint32_t)(canHardReinitCount));
@@ -6523,21 +6524,6 @@ static String homeFastSnapshotToJson() {
     jw.fixed("steeringDeg", (int32_t)fb.steeringDeciDeg, 1);
     jw.endObject();
   }
-  {
-    int32_t kpaX10[4]; int16_t tc[4]; bool val[4]; uint8_t proto[4]; uint16_t bmv[4];
-    tpmsCollectFourWheels(kpaX10, tc, val, proto, bmv);
-    String tpmsArr = "[";
-    for (uint8_t w = 0; w < 4u; ++w) {
-      if (w) tpmsArr += ',';
-      tpmsArr += "{\"valid\":"; tpmsArr += val[w] ? "true" : "false";
-      tpmsArr += ",\"kpaX10\":"; tpmsArr += (long)kpaX10[w];
-      tpmsArr += ",\"tempC\":"; tpmsArr += (long)tc[w];
-      tpmsArr += ",\"proto\":"; tpmsArr += (unsigned long)proto[w];
-      tpmsArr += '}';
-    }
-    tpmsArr += ']';
-    jw.raw("tpms", tpmsArr);
-  }
   jw.finish();
   return j;
 }
@@ -7266,9 +7252,6 @@ static void webTask(void *arg) {
     server.on("/api/seat/stats", HTTP_GET, httpSeatMemoryStats);
     server.on("/api/seat/config", HTTP_POST, httpSeatMemoryConfig);
     server.on("/api/seat/action", HTTP_POST, httpSeatMemoryAction);
-    server.on("/api/tpms/stats", HTTP_GET, httpTpmsStats);
-    server.on("/api/tpms/config", HTTP_POST, httpTpmsConfig);
-    server.on("/api/tpms/action", HTTP_POST, httpTpmsAction);
     server.on("/api/service-mode/stats",HTTP_GET,httpServiceSettingsStats);
     server.on("/api/service-mode/enter",HTTP_POST,httpServiceSettingsEnter);
     server.on("/api/service-mode/restore",HTTP_POST,httpServiceSettingsRestore);

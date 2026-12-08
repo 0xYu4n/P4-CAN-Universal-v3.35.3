@@ -6,7 +6,6 @@
 #include "lighting/lighting_runtime.h"
 #include "feifan_super3can.h"
 #include "feifan_eap_norestart.h"
-#include "tpms_ble.h"
 
 // ═══════════════════════════════════════════════════════════════
 // 更多功能（More features）后端 —— /api/feifan/*
@@ -663,8 +662,6 @@ static void httpFeifanGauge() {
   const uint32_t now = (uint32_t)millis();
   const FeifanBodySnapshot b = feifanBodySnapshot();
   const FeifanBatterySnapshot bat = feifanBatterySnapshot();
-  int32_t tKpaX10[4]; int16_t tTempC[4]; bool tVal[4]; uint8_t tProto[4]; uint16_t tBatt[4];
-  tpmsCollectFourWheels(tKpaX10, tTempC, tVal, tProto, tBatt);
   PreheatRuntimeSnapshot ps = {};
   preheatRuntimeSnapshot(now, ps);
 
@@ -716,24 +713,9 @@ static void httpFeifanGauge() {
   jw.fixed("odometerKm", (int32_t)bat.odometerKmX10, 1);
   jw.endObject();
 
-  jw.boolean("tpmsBleEnabled", tpmsBleEnabled);
   jw.finish();
-  // 追加 tpms 数组（避免在 JsonWriter 中手动拼嵌套对象阵列的复杂性）
-  String out = j.substring(0, j.length() - 1);
-  out += ",\"tpms\":[";
-  for (uint8_t w = 0; w < 4u; ++w) {
-    if (w) out += ',';
-    out += "{\"valid\":"; out += tVal[w] ? "true" : "false";
-    out += ",\"kpa\":"; out += String((float)tKpaX10[w] / 10.0f, 1);
-    out += ",\"bar\":"; out += String((float)tKpaX10[w] / 1000.0f, 2);
-    out += ",\"tempC\":"; out += String((int)tTempC[w]);
-    out += ",\"proto\":"; out += String((unsigned)tProto[w]);
-    out += ",\"battMv\":"; out += String((unsigned)tBatt[w]);
-    out += '}';
-  }
-  out += "]}";
   server.sendHeader("Cache-Control", "no-store");
-  server.send(200, "application/json", out);
+  server.send(200, "application/json", j);
 }
 
 // 模块 256B 配置块 / gauge 快照目前没有 BLE 抓包来源，只回空 + pending；

@@ -235,7 +235,6 @@ void setup() {
   serviceSettingsLoad();
   lightingSettingsLoad();
   seatMemoryLoad();
-  tpmsLoadConfig();
   continuousApControlLoad();
   nagCfgLoad();
   summonCfgLoad();
@@ -343,7 +342,6 @@ void setup() {
     s3xyTaskHandle = nullptr;
     P4CAN_SERIAL_PRINTLN("S3XY: OFF · BLE task not started");
   }
-  xTaskCreatePinnedToCore(tpmsBleTask, "tpmsBle", 6144, nullptr, 1, nullptr, 0);
 
   P4CAN_SERIAL_PRINTLN("BOOT OK");
   canUsbStartTask();

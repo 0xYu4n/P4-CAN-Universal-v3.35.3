@@ -140,7 +140,9 @@ static bool summonRangeTrySendLocked(uint32_t nowMs, uint32_t epoch, bool period
   twai_message_t out = {};
   out.identifier = SUMMON_RANGE_PHONE_POS_ID;
   out.data_length_code = 8u;
-  out.ss = 1;  // 单次发送，碰撞不死磕重传，彻底避免 TEC 打爆触发 BUS_OFF
+  // 允许正常 CAN 仲裁重传（已有 busHealthy TEC<32 与 5s 原车心跳门控防 BUS_OFF），
+  // 避免 ss=1 在低优先级 0x3DB 遇到高优先级帧时大量丢帧并触发退避露出原车手机位置。
+  out.ss = 0;
   if (!summonRangeApplyPure(summonRangeCarPosRaw, summonRangePhoneStockRaw, out.data)) {
     return false;
   }
@@ -4345,13 +4347,9 @@ static bool r79FastReactiveGateOpen(uint8_t *diagnosticReason) {
   R79ManualSuppressionPure manual = {};
   portENTER_CRITICAL(&stateMux);
   apActive = dasStateApActivePure(dasAutopilotStateValid, dasAutopilotState4);
-  // This car never raises 0x3F8 SPR during a real Summon (sprRaw stays 0 for the
-  // whole session), so gateSummoning is permanently false while the vehicle
-  // reports DAS as AP-active. The only way "AP active" can coexist with PARK on
-  // this car is a Summon session, so treat PARK as Summon evidence for R79 too.
-  // Without this the 2 Hz 0x3FD mux1 echo keeps running during Summon and the
-  // car reads the takeover bits as a driver grab ("cruise control disabled").
-  summonConfirmed = gateSummoning || gateParked;
+  // 仅使用真实召唤标志 gateSummoning，不再将普通 P 挡驻车误判为召唤；
+  // 真实召唤期间 DAS 会报告 apActive，配合 r79TxDecisionPure 可保证全程连续发送。
+  summonConfirmed = gateSummoning;
   manual = r79ManualSuppression;
   allowManualDriving = r79ApGateConfig.allowManualDriving;
   postApOffHold = r79PostApOffHold;
@@ -5140,7 +5138,6 @@ static void injectTLSSC(const twai_message_t &src, uint32_t receivedMs) {
     const uint32_t now = (uint32_t)millis();
     const uint32_t txEpoch = canTxEpochSnapshot();
     bool en, ap, noa, blockNoa, injected, clearPending;
-    bool summonConfirmed = false;
     portENTER_CRITICAL(&stateMux);
     en = tlsscEnabled;
     ap = gateAPActive;
@@ -5148,18 +5145,9 @@ static void injectTLSSC(const twai_message_t &src, uint32_t receivedMs) {
     blockNoa = tlsscBlockInNoa;
     injected = tlsscInjectedActive;
     clearPending = tlsscClearPending;
-    // 与 R79 同一套召唤判据（见 r79FastReactiveGateOpen）：本车 0x3F8 SPR 在真实
-    // 召唤中从不置位，召唤期 DAS 又报 AP 激活，P 挡 + AP 只能是召唤会话。
-    summonConfirmed = gateSummoning || gateParked;
     portEXIT_CRITICAL(&stateMux);
 
-    // 召唤会话期间不碰 0x3FD mux0 —— 包括 bit38/39 置位和清除帧。车把任何
-    // 0x3FD 克隆都读成接管（"巡航控制已禁用"），召唤随即中止。召唤结束、档位
-    // 离开 P 后，下面的 desiredActive 会按真实 AP 状态重新决定注入或清除。
-    if (summonConfirmed) {
-      tlsscSummonShed++;
-      return;
-    }
+    // 与 cap1 保持一致：召唤期间不再整段丢弃 0x3FD mux0，避免 P/D/R 切换时 mux0 与 mux1 槽间状态跳变。
 
     const bool highwayBlocked = tlsscHighwayGateBlocked(now);
     if (highwayBlocked) {

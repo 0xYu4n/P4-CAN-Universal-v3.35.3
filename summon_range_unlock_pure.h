@@ -9,7 +9,7 @@ static constexpr uint32_t SUMMON_RANGE_STALE_MS = 5000u;
 static constexpr uint32_t SUMMON_RANGE_PERIOD_MS = 107u;  // 质数周期，打破与原车整百/整秒周期的锁相共振
 static constexpr uint32_t SUMMON_RANGE_GUARD_BEFORE_MS = 45u;
 static constexpr uint32_t SUMMON_RANGE_GUARD_AFTER_MS = 35u;
-static constexpr uint32_t SUMMON_RANGE_ERROR_BACKOFF_MS = 1000u;
+static constexpr uint32_t SUMMON_RANGE_ERROR_BACKOFF_MS = 250u;
 static constexpr uint32_t SUMMON_RANGE_MIN_PERIOD_MS = 200u;
 static constexpr uint32_t SUMMON_RANGE_MAX_PERIOD_MS = 15000u;
 
