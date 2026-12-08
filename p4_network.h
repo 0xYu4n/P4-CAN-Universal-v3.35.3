@@ -1,5 +1,9 @@
 #pragma once
 #include "pin_config.h"
+#ifdef ARDUINO
+#include <esp_netif.h>
+#include "dhcpserver/dhcpserver.h"
+#endif
 
 // The board sequence follows the supplied P4_CAN_Hosted sketch. WiFi/Hosted
 // are initialized by setup(), then owned by the web task for AP changes/retries.
@@ -46,6 +50,44 @@ static bool p4NetworkBeginWifi() {
   return true;
 }
 
+static void p4NetworkSetApInternetRoute(bool provideRoute, uint32_t dnsIpv4 = 0) {
+#ifdef ARDUINO
+  esp_netif_t *ap = WiFi.AP.netif();
+  if (!ap) return;
+  esp_netif_ip_info_t info = {};
+  if (esp_netif_get_ip_info(ap, &info) != ESP_OK || info.ip.addr == 0) {
+    info.ip.addr = htonl(0xC0A80401u);      // 192.168.4.1
+    info.netmask.addr = htonl(0xFFFFFF00u); // 255.255.255.0
+  }
+  info.gw.addr = provideRoute ? info.ip.addr : 0u;
+
+  esp_netif_dhcps_stop(ap);
+  (void)esp_netif_set_ip_info(ap, &info);
+
+  dhcps_offer_t routerOpt = provideRoute ? OFFER_ROUTER : (dhcps_offer_t)0;
+  (void)esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_ROUTER_SOLICITATION_ADDRESS,
+                               &routerOpt, sizeof(routerOpt));
+
+  if (provideRoute) {
+    esp_netif_dns_info_t dns = {};
+    dns.ip.type = ESP_IPADDR_TYPE_V4;
+    dns.ip.u_addr.ip4.addr = dnsIpv4 != 0u ? dnsIpv4 : htonl(0x08080808u);
+    (void)esp_netif_set_dns_info(ap, ESP_NETIF_DNS_MAIN, &dns);
+    dhcps_offer_t dnsOpt = OFFER_DNS;
+    (void)esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
+                                 &dnsOpt, sizeof(dnsOpt));
+  } else {
+    dhcps_offer_t dnsOpt = (dhcps_offer_t)0;
+    (void)esp_netif_dhcps_option(ap, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER,
+                                 &dnsOpt, sizeof(dnsOpt));
+  }
+  esp_netif_dhcps_start(ap);
+#else
+  (void)provideRoute;
+  (void)dnsIpv4;
+#endif
+}
+
 static bool p4NetworkStartAp(const char *ssid, const char *password) {
   if (!p4NetworkBeginWifi()) return false;
   if (!WiFi.softAPConfig(IPAddress(192,168,4,1), IPAddress(192,168,4,1), IPAddress(255,255,255,0))) {
@@ -53,6 +95,8 @@ static bool p4NetworkStartAp(const char *ssid, const char *password) {
     return false;
   }
   if (!WiFi.softAP(ssid, password)) { p4NetworkPhase = P4_NET_AP_FAILED; return false; }
+  // 纯 AP（无上游中继）时不下发默认网关与 DNS，避免手机将流量切到无外网的 Wi-Fi。
+  p4NetworkSetApInternetRoute(false);
   p4NetworkPhase = P4_NET_READY;
   // This admission gate only opens after the first successful AP start. Runtime
   // SSID changes reuse the active Hosted transport, including an active BLE host.

@@ -1372,6 +1372,7 @@ static void systemRecoveryWriteStatus(JsonWriterArduino &jw) {
   jw.string("busOffPersistError", canBusOffPersistErrorName(CAN_BUS_OFF_BUS_A_PURE));
   jw.endObject();
   jw.u32("rtcBootCount", (uint32_t)(rtcBootCount));
+  jw.string("resetReason", resetReasonName(esp_reset_reason()));
   jw.u32("runtimeStatsResetCount", (uint32_t)(runtimeStatsResetCount));
   jw.u32("runtimeStatsLastResetMs", (uint32_t)(runtimeStatsLastResetMs));
   jw.u32("canHardReinit", (uint32_t)(canHardReinitCount));
@@ -4258,6 +4259,7 @@ static void httpCanGpioSet() {
 // 只读扫描白名单引脚电平跳变（不发送 CAN 帧、不停止 CAN、不修改 NVS/外设复用）
 static void httpCanGpioScan() {
   uint8_t candPins[P4_CAN_GPIO_COUNT] = {};
+  bool pullupTouched[P4_CAN_GPIO_COUNT] = {};
   uint32_t edges[P4_CAN_GPIO_COUNT] = {};
   unsigned candCount = 0u;
   const P4CanGpioMap active = p4CanGpioActiveMap();
@@ -4266,15 +4268,23 @@ static void httpCanGpioScan() {
   for (unsigned pin = 0; pin < P4_CAN_GPIO_COUNT; ++pin) {
     if (!p4CanGpioPinAllowedPure(pin)) continue;
     bool isActiveTx = false;
+    bool isActiveRx = false;
     if (activeRunning) {
       for (unsigned b = 0; b < 3u; ++b) {
         if (active.tx[b] == pin) { isActiveTx = true; break; }
+        if (active.rx[b] == pin) { isActiveRx = true; break; }
       }
     }
     if (isActiveTx) continue;
     (void)gpio_input_enable((gpio_num_t)pin);
+    // 非当前活跃 RX 引脚在扫描期开启内部弱上拉，屏蔽悬空引脚受邻近走线串扰产生的假跳变；
+    // 真实 CAN 收发器 RXD 为强推挽输出，不受弱上拉影响。扫描完毕立即关闭恢复。
+    if (!isActiveRx) {
+      if (gpio_pullup_en((gpio_num_t)pin) == ESP_OK) pullupTouched[candCount] = true;
+    }
     candPins[candCount++] = static_cast<uint8_t>(pin);
   }
+  esp_rom_delay_us(200);
 
   static constexpr unsigned kRounds = 10u;
   static constexpr int64_t kRoundUs = 15000;
@@ -4294,6 +4304,10 @@ static void httpCanGpioScan() {
       }
     }
     vTaskDelay(1);
+  }
+
+  for (unsigned i = 0; i < candCount; ++i) {
+    if (pullupTouched[i]) (void)gpio_pullup_dis((gpio_num_t)candPins[i]);
   }
 
   uint8_t hitPins[P4_CAN_GPIO_COUNT] = {};
@@ -6510,21 +6524,6 @@ static String homeFastSnapshotToJson() {
     jw.fixed("steeringDeg", (int32_t)fb.steeringDeciDeg, 1);
     jw.endObject();
   }
-  {
-    int32_t kpaX10[4]; int16_t tc[4]; bool val[4]; uint8_t proto[4]; uint16_t bmv[4];
-    tpmsCollectFourWheels(kpaX10, tc, val, proto, bmv);
-    String tpmsArr = "[";
-    for (uint8_t w = 0; w < 4u; ++w) {
-      if (w) tpmsArr += ',';
-      tpmsArr += "{\"valid\":"; tpmsArr += val[w] ? "true" : "false";
-      tpmsArr += ",\"kpaX10\":"; tpmsArr += (long)kpaX10[w];
-      tpmsArr += ",\"tempC\":"; tpmsArr += (long)tc[w];
-      tpmsArr += ",\"proto\":"; tpmsArr += (unsigned long)proto[w];
-      tpmsArr += '}';
-    }
-    tpmsArr += ']';
-    jw.raw("tpms", tpmsArr);
-  }
   jw.finish();
   return j;
 }
@@ -7253,9 +7252,6 @@ static void webTask(void *arg) {
     server.on("/api/seat/stats", HTTP_GET, httpSeatMemoryStats);
     server.on("/api/seat/config", HTTP_POST, httpSeatMemoryConfig);
     server.on("/api/seat/action", HTTP_POST, httpSeatMemoryAction);
-    server.on("/api/tpms/stats", HTTP_GET, httpTpmsStats);
-    server.on("/api/tpms/config", HTTP_POST, httpTpmsConfig);
-    server.on("/api/tpms/action", HTTP_POST, httpTpmsAction);
     server.on("/api/service-mode/stats",HTTP_GET,httpServiceSettingsStats);
     server.on("/api/service-mode/enter",HTTP_POST,httpServiceSettingsEnter);
     server.on("/api/service-mode/restore",HTTP_POST,httpServiceSettingsRestore);

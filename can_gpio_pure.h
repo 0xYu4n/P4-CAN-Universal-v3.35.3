@@ -107,20 +107,20 @@ static inline P4CanGpioMap p4CanGpioSuggestFromHitsPure(const uint8_t *hitPins,
   P4CanGpioMap out = base;
   if (!hitPins || hitCount == 0u) return out;
 
-  const unsigned candCount = hitCount < 3u ? hitCount : 3u;
-  uint8_t cands[3] = {0xFFu, 0xFFu, 0xFFu};
+  // 使用全部合法命中引脚（按跳变数降序传入），避免前3名以外的有效RX被干扰引脚挤掉
+  uint8_t cands[P4_CAN_GPIO_COUNT] = {};
   unsigned validCands = 0u;
-  for (unsigned i = 0; i < candCount; ++i) {
+  for (unsigned i = 0; i < hitCount && validCands < P4_CAN_GPIO_COUNT; ++i) {
     const uint8_t p = hitPins[i];
     if (p4CanGpioPinAllowedPure(p)) cands[validCands++] = p;
   }
   if (validCands == 0u) return out;
 
   bool busAssigned[3] = {false, false, false};
-  bool candAssigned[3] = {false, false, false};
+  bool candAssigned[P4_CAN_GPIO_COUNT] = {};
   bool used[P4_CAN_GPIO_COUNT] = {};
 
-  // 先匹配当前配置或默认配置中已有的 RX 归位
+  // 先匹配当前配置或默认配置中已有的 RX 归位（即使它不在前3名也优先保留）
   for (unsigned pass = 0; pass < 2u; ++pass) {
     const P4CanGpioMap &ref = (pass == 0u) ? base : defaults;
     for (unsigned i = 0; i < validCands; ++i) {
@@ -136,27 +136,28 @@ static inline P4CanGpioMap p4CanGpioSuggestFromHitsPure(const uint8_t *hitPins,
       }
     }
   }
-  // 剩余候选按引脚号升序填入未分配通道
-  for (unsigned i = 0; i < validCands; ++i) {
-    for (unsigned j = i + 1u; j < validCands; ++j) {
-      if (!candAssigned[i] && !candAssigned[j] && cands[j] < cands[i]) {
-        const uint8_t tmp = cands[i]; cands[i] = cands[j]; cands[j] = tmp;
+  // 未匹配上的通道，从剩余跳变数最高的前3个候选中按引脚号升序填入
+  uint8_t rem[3] = {};
+  unsigned remCount = 0u;
+  for (unsigned i = 0; i < validCands && remCount < 3u; ++i) {
+    if (!candAssigned[i]) rem[remCount++] = cands[i];
+  }
+  for (unsigned i = 0; i < remCount; ++i) {
+    for (unsigned j = i + 1u; j < remCount; ++j) {
+      if (rem[j] < rem[i]) {
+        const uint8_t tmp = rem[i]; rem[i] = rem[j]; rem[j] = tmp;
       }
     }
   }
-  for (unsigned i = 0; i < validCands; ++i) {
-    if (candAssigned[i]) continue;
-    for (unsigned b = 0; b < 3u; ++b) {
-      if (!busAssigned[b]) {
-        out.rx[b] = cands[i];
-        busAssigned[b] = true;
-        candAssigned[i] = true;
-        used[cands[i]] = true;
-        break;
-      }
+  unsigned remIdx = 0u;
+  for (unsigned b = 0; b < 3u && remIdx < remCount; ++b) {
+    if (!busAssigned[b]) {
+      out.rx[b] = rem[remIdx++];
+      busAssigned[b] = true;
+      used[out.rx[b]] = true;
     }
   }
-  // 未命中通道优先保留 base.rx
+  // 仍未命中的通道优先保留 base.rx
   for (unsigned b = 0; b < 3u; ++b) {
     if (busAssigned[b]) continue;
     if (!used[base.rx[b]]) {
