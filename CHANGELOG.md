@@ -1,10 +1,13 @@
-# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-08（amen.13）
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-08（amen.14）
 
 - 修复纯 AP 热点（未连接上游 Wi-Fi 中继时）下发默认网关与 DNS 导致手机无法同时使用 4G/5G 蜂窝网络上网的问题（`p4_network.h`、`p4_uplink.h`）：无外网路由时不下发 Router/DNS，仅在中继成功连通并启用 NAPT 后恢复下发。
 - 前端界面（`dashboard_source.html` / `index_html.h`）所有 `BODY` / `CHASSIS` / `PARTY` 总线文案取消中文翻译，统一以原始英文显示。
 - 移除不可用的 TPMS 胎压监测功能及首页车辆卡片上的胎压显示与相关 API（`feifan_api.h`、`feifan_body_state.h`、`web_api.h`、`s3xy_ble.h`、`P4-CAN-Universal-v3.35.3.ino`）。
 - 在 `/api/system/stats` 中新增 `resetReason` 硬件复位原因字段（`web_api.h`），便于排查掉电或异常复位。
-- 包含 CAN GPIO 自动扫描抗串扰与全匹配逻辑优化（`can_gpio_runtime.h`）。
+
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-07（amen.13）
+
+- 修复 CAN GPIO 自动扫描串扰误命中问题：启用上拉并采用全匹配校验（`can_gpio_runtime.h`）。
 
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-05（amen.9）
 
