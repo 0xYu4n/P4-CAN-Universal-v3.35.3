@@ -970,6 +970,7 @@ static inline bool lightingMaintenanceEnabledPure(uint8_t cfg4) {
 // gesture (see the decompiled high-beam handler); 1500 ms was a
 // guess made before that timer was found and is now too short on a real car.
 static constexpr uint32_t LIGHTING_HS_WINDOW_MS = 3000u;
+static constexpr uint32_t LIGHTING_HS_STEP_MAX_MS = 850u;
 static constexpr uint8_t LIGHTING_HS_PULLS_REQUIRED = 3u;
 // A pull is a rising edge; the stalk rests in the idle position between pulls.
 // Three is the operator's own count (the app binds btn 72, "拉3次");
@@ -1266,6 +1267,7 @@ static inline int8_t lightingHsGestureFeedPure(LightingHsTriplePullPure &s, uint
   if (s.pulls != 0u && (uint32_t)(nowMs - s.lastEdgeMs) < LIGHTING_HS_EDGE_GUARD_MS) {
     return LIGHTING_HS_ACTION_NONE;
   }
+  const uint32_t prevEdgeMs = s.lastEdgeMs;
   s.lastEdgeMs = nowMs;
   // Running train: one pull closes it, but only once the opening gesture has
   // settled (`LIGHTING_HS_CANCEL_GUARD_MS` after the switch went up).
@@ -1277,7 +1279,9 @@ static inline int8_t lightingHsGestureFeedPure(LightingHsTriplePullPure &s, uint
     s.pulls = 0u;
     return LIGHTING_HS_ACTION_DISARM;
   }
-  if (s.pulls == 0u || (uint32_t)(nowMs - s.windowStartMs) > LIGHTING_HS_WINDOW_MS) {
+  if (s.pulls == 0u ||
+      (uint32_t)(nowMs - s.windowStartMs) > LIGHTING_HS_WINDOW_MS ||
+      (uint32_t)(nowMs - prevEdgeMs) > LIGHTING_HS_STEP_MAX_MS) {
     s.pulls = 0u;
     s.windowStartMs = nowMs;
   }

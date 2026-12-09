@@ -307,7 +307,7 @@ inline bool safetyReady(const SafetyInputs &in, const Config &cfg,
                        const Decision &decision = Decision{}) {
   if (!in.brakeEpochValid || (!in.brakeEdge && !decision.authorizeDuringBrakeHold))
     return false;
-  if (in.gear != 1 && in.gear != 2 && in.gear != 4) return false;
+  if (in.gear < 1 || in.gear > 4) return false;
   if (in.driverBrake != 2) return false;
   if (in.brakeApplyRequired && in.brakeApply != 1) return false;
   if (!in.brakeApplyRequired && in.brakeApply != 0 && in.brakeApply != 1) return false;
@@ -331,7 +331,7 @@ inline Deny safetyDeny(const SafetyInputs &in, const Config &cfg,
   if (!in.brakeEpochValid ||
       (!in.brakeEdge && !decision.authorizeDuringBrakeHold))
     return Deny::BrakeNotArmed;
-  if (in.gear != 1 && in.gear != 2 && in.gear != 4) return Deny::GearInvalid;
+  if (in.gear < 1 || in.gear > 4) return Deny::GearInvalid;
   const bool applyUsable = in.brakeApply == 0 || in.brakeApply == 1;
   if (in.driverBrake == 0 || in.driverBrake == 3 || in.brakeApply == -1 ||
       (in.brakeApplyRequired ? in.brakeApply != 1 : !applyUsable))

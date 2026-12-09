@@ -5,7 +5,8 @@
 static constexpr uint16_t SUMMON_RANGE_CAR_POS_ID = 0x309u;
 static constexpr uint16_t SUMMON_RANGE_PHONE_POS_ID = 0x3DBu;
 static constexpr uint16_t SUMMON_RANGE_GOAL_POS_ID = 0x3DCu;
-static constexpr uint32_t SUMMON_RANGE_STALE_MS = 5000u;
+static constexpr uint32_t SUMMON_RANGE_STALE_MS = 15000u;
+static constexpr uint32_t SUMMON_RANGE_WAKE_CACHE_MS = 30000u;
 static constexpr uint32_t SUMMON_RANGE_PERIOD_MS = 107u;  // 质数周期，打破与原车整百/整秒周期的锁相共振
 static constexpr uint32_t SUMMON_RANGE_GUARD_BEFORE_MS = 45u;
 static constexpr uint32_t SUMMON_RANGE_GUARD_AFTER_MS = 35u;

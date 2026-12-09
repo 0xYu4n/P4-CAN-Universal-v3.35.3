@@ -1,3 +1,8 @@
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-09（amen.15）
+
+- 新增自动换挡（SmartShift）对 N 挡（`gear == 3`）的支持（`automatic_shift/gear_shift_pure.h`、`automatic_shift/gear_hint_v12_live_pure.h`）：N 挡下踩刹车可按方向盘转角或雷达判定切入 D/R 挡。
+- 优化有拨杆车型远光 3 连拉爆闪手势（`lighting/lighting_reference_pure.h`）：新增相邻两次拉拨杆最大间隔限制（`LIGHTING_HS_STEP_MAX_MS = 850 ms`），防止连续“闪 2 下”提醒前车之间间隔较短时误拼成 3 连拉触发爆闪。
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-08（amen.14）
 
 - 修复纯 AP 热点（未连接上游 Wi-Fi 中继时）下发默认网关与 DNS 导致手机无法同时使用 4G/5G 蜂窝网络上网的问题（`p4_network.h`、`p4_uplink.h`）：无外网路由时不下发 Router/DNS，仅在中继成功连通并启用 NAPT 后恢复下发。
