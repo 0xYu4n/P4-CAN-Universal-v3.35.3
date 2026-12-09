@@ -22,8 +22,8 @@ void vTaskDelay(int){}
 struct CanFrame{uint32_t can_id=0;uint8_t can_dlc=0,bus=0,data[8]={};};
 std::vector<CanFrame> sent;bool txSuccess=true;
 int p4CanSendFrame(const CanFrame*f){assert(held);sent.push_back(*f);return txSuccess?0:-1;}
-uint32_t savedConfig=0;bool writeOk=true;
-struct Preferences{bool begin(const char*,bool){return true;}uint32_t getUInt(const char*,uint32_t){return savedConfig;}size_t putUInt(const char*,uint32_t v){if(!writeOk)return 0;savedConfig=v;return 4;}void end(){}};
+std::map<std::string,uint32_t> nvsStore;bool writeOk=true;
+struct Preferences{bool begin(const char*,bool){return true;}uint32_t getUInt(const char*k,uint32_t d){auto it=nvsStore.find(k);return it==nvsStore.end()?d:it->second;}size_t putUInt(const char*k,uint32_t v){if(!writeOk)return 0;nvsStore[k]=v;return 4;}void end(){}};
 #include "runtime_gate_pure.h"
 #include "lighting/lighting_runtime.h"
 struct String:std::string{using std::string::string;String(std::string s):std::string(s){}int toInt()const{return std::stoi(*this);}};
@@ -78,6 +78,59 @@ int main(){
  // Reject malformed frames and never arm the saved permission on stalkless profiles.
  reset();uint8_t bad[8]={};lightingObserve(0,0x249,3,bad,3,now);lightingObserve(0,0x249,4,bad,3,now);lightingObserve(0,0x3e9,8,bad,3,now);assert(!lightingState.stalk.valid&&!lightingState.body.valid);
  lightingSettingsSave(true,0);activeTurnSignalVariant=2;stalk(2);body();lightingService();assert(!lightingState.run.running&&sent.empty());activeTurnSignalVariant=1;
+ // Stalkless: AP forced high beam drives 0x3E9 + 0x3C2 MUX1 until 0x3F5 reports lit,
+ // and disarming strobe does not toggle AP forced high beam.
+ reset();activeTurnSignalVariant=2;lightingSettingsSaveAll(true,0,true,0,false,false);body();
+ {uint8_t c2[8]={0x01,0,0,0,0,0,0,0};lightingObserve(0,0x3c2,8,c2,3,now);}
+ now+=10;fresh();
+ {uint8_t c2p[8]={0x01,0,0,0,0,0x80,0,0};lightingObserve(0,0x3c2,8,c2p,3,now);}
+ assert(lightingState.run.running);
+ now+=10;fresh();lightingService();
+ assert(sent.size()>=2);
+ bool saw3e9=false,saw3c2=false;
+ for(const auto &f:sent){
+  if(f.can_id==0x3e9&&(f.data[1]&0x18)==0x10)saw3e9=true;
+  if(f.can_id==0x3c2&&(f.data[5]&0xc0)==0x80)saw3c2=true;
+ }
+ assert(saw3e9&&saw3c2);
+ // Once 0x3F5 confirms high beam is lit, 0x3C2 releases while 0x3E9 holds.
+ {uint8_t lit3f5[8]={0,0,0,0,0x20,0,0,0};lightingObserve(0,0x3f5,8,lit3f5,3,now);}
+ sent.clear();now+=25;fresh();lightingService();
+ assert(sent.size()==2&&sent[0].can_id==0x3e9&&sent[1].can_id==0x3c2&&(sent[1].data[5]&0xc0)==0);
+ // Disarming strobe via 0x3C2 press must not flip s.run.running.
+ lightingSetStrobeActive(true);lightingState.hs2.armedAtMs=now;
+ now+=700;fresh();
+ {uint8_t c2r[8]={0x01,0,0,0,0,0,0,0};lightingObserve(0,0x3c2,8,c2r,3,now);}
+ {uint8_t c2p[8]={0x01,0,0,0,0,0x80,0,0};lightingObserve(0,0x3c2,8,c2p,3,now);}
+ assert(!lightingState.hs2.armed&&lightingState.run.running);
+ activeTurnSignalVariant=1;
+ // Stalk strobe gesture: "two pulls, pause, two pulls" must NOT arm; only three
+ // consecutive quick pulls arm, and the pull right after arming is swallowed.
+ reset();lightingSettingsSaveAll(false,0,true,0,false,false);body();stalk(0);
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=600;fresh();stalk(0);stalk(1);
+ now+=200;fresh();stalk(0);stalk(1);
+ assert(!lightingState.hs2.armed);
+ lightingHsTriplePullResetPure(lightingState.hsGesture);
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=200;fresh();stalk(0);stalk(1);
+ assert(lightingState.hs2.armed);
+ now+=200;fresh();stalk(0);stalk(1);
+ assert(lightingState.hs2.armed);
+ lightingHs2DisarmPure(lightingState.hs2);lightingHsTriplePullResetPure(lightingState.hsGesture);lightingState.strobeReleaseNeeded=false;
+ // Owner-configurable gap: at 800 ms the 2+2 pattern arms again; API validates range.
+ assert(lightingHsStepSave(800));
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=600;fresh();stalk(0);stalk(1);
+ assert(lightingState.hs2.armed);
+ lightingHs2DisarmPure(lightingState.hs2);lightingHsTriplePullResetPure(lightingState.hsGesture);lightingState.strobeReleaseNeeded=false;
+ server.args={{"hsStepMs","90"}};httpLightingUpdate();assert(server.status==400);
+ server.args={{"hsStepMs","junk"}};httpLightingUpdate();assert(server.status==400);
+ server.args={{"hsStepMs","600"}};httpLightingUpdate();assert(server.status==200&&lightingHsStepMs==600);
+ assert(lightingHsStepSave(400));
  // Persistent settings, failed saves and strict API validation.
  assert(lightingSettingsSave(true,2));lightingPermission=false;lightingBrakeMode=0;lightingSettingsLoad();assert(lightingPermission&&lightingBrakeMode==2);
  writeOk=false;assert(!lightingSettingsSave(false,0)&&lightingPermission&&lightingBrakeMode==2);writeOk=true;

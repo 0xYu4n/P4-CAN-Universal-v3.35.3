@@ -1,3 +1,10 @@
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.16）
+
+- 驾驶员监控（DMS 抑制）新增可配置延迟启动（`r79_dms_composition_pure.h`、`vehicle_logic.h`、`can_runtime.h`、`p4can_core_state.h`、`web_api.h`、`dashboard_source.html`）：进入 AP 后延迟 0–30 秒（整数秒，网页可设，默认 0 不延迟）才开始注入，每次重新进入 AP 重新计时；退出 AP 与 bus-off 恢复时计时清零；驻车/召唤期间不注入。参数写入 NVS（`dmsDelaySec`），页面实时显示剩余延迟。
+- 修复无拨杆车型 AP 强制远光不可用（`lighting/lighting_runtime.h`、`tests/test_lighting_runtime.cpp`）：AP 强制远光运行时经 0x3C2 MUX1 补发远光按键请求，0x3F5 确认远光已点亮后释放 0x3C2、仅保持 0x3E9 远光决策；解除爆闪的那一次按压不再误触发 AP 强制远光开关。有拨杆车型不受影响。
+- 收紧有拨杆车型远光爆闪手势并支持网页自定义（`lighting/lighting_reference_pure.h`、`lighting/lighting_runtime.h`、`lighting/lighting_web.h`、`dashboard_source.html`、`tests/test_lighting_runtime.cpp`）：相邻两次拉拨杆 / 按远光键的最大间隔默认由 850ms 收紧到 400ms，「拉 2 下、停顿、再拉 2 下」不再被拼成 3 连拉误启动爆闪，只有连续快速 3 拉才启动；灯光页新增「爆闪手势 · 相邻最大间隔（ms）」输入框（100–850，默认 400），存 NVS `hsStepMs`，掉电保留；新增对应回归断言。
+- 修复首页总里程跳变（`feifan_battery.h`、`feifan_api.h`、`web_api.h`、`dashboard_source.html`、`tests/test_feifan_battery_host.py`）：0x3B6 只收 DBC 定义的 4 字节帧；排除 SNA（raw 4294967）与全 FF；锁定后拒收 >1km 的跳变帧（同一被拒值连续 50 次视为换表等真实基线变化并重新锁定）；gauge JSON 与车身面板新增「里程来源总线 / 拒收异常帧」便于实车核验。
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-09（amen.15）
 
 - 新增自动换挡（SmartShift）对 N 挡（`gear == 3`）的支持（`automatic_shift/gear_shift_pure.h`、`automatic_shift/gear_hint_v12_live_pure.h`）：N 挡下踩刹车可按方向盘转角或雷达判定切入 D/R 挡。

@@ -10,9 +10,41 @@ enum R79DmsStockDispositionPure : uint8_t {
   R79_DMS_STOCK_DMS_ONLY_PURE = 2,
 };
 
+static constexpr uint8_t DRIVER_MONITORING_DELAY_MAX_SEC_PURE = 30u;
+
+static inline uint8_t driverMonitoringDelaySanitizePure(int32_t delaySec) {
+  if (delaySec <= 0) return 0u;
+  if (delaySec >= (int32_t)DRIVER_MONITORING_DELAY_MAX_SEC_PURE) {
+    return DRIVER_MONITORING_DELAY_MAX_SEC_PURE;
+  }
+  return (uint8_t)delaySec;
+}
+
+static inline uint32_t driverMonitoringDelayRemainingMsPure(
+    uint8_t delaySec, bool apActive, uint32_t apEnteredMs, uint32_t nowMs) {
+  if (delaySec == 0u || !apActive) return 0u;
+  const uint8_t clamped = driverMonitoringDelaySanitizePure(delaySec);
+  const uint32_t targetMs = (uint32_t)clamped * 1000u;
+  if (apEnteredMs == 0u) return targetMs;
+  const int32_t signedElapsed = (int32_t)(nowMs - apEnteredMs);
+  const uint32_t elapsed = signedElapsed > 0 ? (uint32_t)signedElapsed : 0u;
+  return (elapsed >= targetMs) ? 0u : (targetMs - elapsed);
+}
+
 static inline bool driverMonitoringDisablePolicyActivePure(
     bool dmsEnabled, bool profileSupported, bool apStateValid, bool apActive) {
   return dmsEnabled && profileSupported && apStateValid && apActive;
+}
+
+static inline bool driverMonitoringDisablePolicyWithDelayPure(
+    bool dmsEnabled, bool profileSupported, bool apStateValid, bool apActive,
+    uint8_t delaySec, uint32_t apEnteredMs, uint32_t nowMs) {
+  if (!driverMonitoringDisablePolicyActivePure(
+          dmsEnabled, profileSupported, apStateValid, apActive)) {
+    return false;
+  }
+  return driverMonitoringDelayRemainingMsPure(
+             delaySec, apActive, apEnteredMs, nowMs) == 0u;
 }
 
 static inline bool r79DmsApplyFinalOverlayPure(uint8_t data[8], bool active) {

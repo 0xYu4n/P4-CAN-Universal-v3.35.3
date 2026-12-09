@@ -51,6 +51,7 @@ static void invalidateCanTxStateInternal(uint8_t invalidatedBusMask) {
     dasAutoLaneChangeState = 0xFF;
     dasAutoLaneChangeStateValid = false;
     lastDASStatusMillis = 0;
+    driverMonitoringApEnteredMs = 0;
   }
   if (inv.invalidateGear) {
     // Recovery clears fresh gear evidence. v3.6 R79 remains default-on until

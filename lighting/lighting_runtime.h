@@ -60,6 +60,7 @@ static LightingRuntime lightingState;
 static bool lightingPermission=false;
 static uint8_t lightingBrakeMode=0;
 static bool lightingStrobeGesture=false;
+static uint16_t lightingHsStepMs=(uint16_t)LIGHTING_HS_STEP_DEFAULT_MS; // 相邻拉/按最大间隔，网页可设
 static uint8_t lightingPilotMode=0; // 0=off, 1=20x burst/gesture, 2=1Hz pilot pulse, 3=steady pilot
 static bool lightingReverseRearFog=false;
 static bool lightingHornFlash=false;
@@ -81,8 +82,9 @@ static bool lightingApSnapshot(uint32_t now) {
   return valid && ms!=0u && lightingApGateActivePure(ap,valid,state,ms,now);
 }
 static void lightingSettingsLoad(){
-  Preferences p;uint32_t raw=0, ext=0;
-  if(p.begin("features",true)){raw=p.getUInt("lighting",0);ext=p.getUInt("lighting_ext",0);p.end();}
+  Preferences p;uint32_t raw=0, ext=0, hsStep=LIGHTING_HS_STEP_DEFAULT_MS;
+  if(p.begin("features",true)){raw=p.getUInt("lighting",0);ext=p.getUInt("lighting_ext",0);hsStep=p.getUInt("hsStepMs",LIGHTING_HS_STEP_DEFAULT_MS);p.end();}
+  lightingHsStepMs=(uint16_t)lightingHsStepSanitizePure(hsStep);
   if((raw&~0x3FFu)==0u&&(raw&0x100u)&&((raw>>1)&3u)<=2u){
     lightingPermission=(raw&1u)!=0;
     lightingBrakeMode=(raw>>1)&3u;
@@ -120,6 +122,22 @@ static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCou
     lightingCorneringFog=corneringFog;
     lightingFrontFogFollowStrobe=frontFogFollow;
     lightingFrontFogManual=frontFogManual;
+    portEXIT_CRITICAL(&lightingSettingsMux);
+  }
+  xSemaphoreGive(canTxBarrierMutex);return saved;
+}
+static bool lightingHsStepSave(uint32_t ms){
+  ms=lightingHsStepSanitizePure(ms);
+  if(!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
+  Preferences p;bool saved=false;
+  if(p.begin("features",false)){
+    saved=p.putUInt("hsStepMs",ms)==sizeof(uint32_t)&&p.getUInt("hsStepMs",0)==ms;
+    p.end();
+  }
+  if(saved){
+    portENTER_CRITICAL(&lightingSettingsMux);
+    if(ms!=lightingHsStepMs)lightingHsTriplePullResetPure(lightingState.hsGesture);
+    lightingHsStepMs=(uint16_t)ms;
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
   xSemaphoreGive(canTxBarrierMutex);return saved;
@@ -287,19 +305,21 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
           const bool wasHbPressed=s.ext.pressed;
           lightingExtGestureFeedPure(s.ext,lightingStalklessGesture,lightingDoubleFlashCount,hbPressed,ms);
           if(activeTurnSignalVariant!=TURN_SIGNAL_STALK){
-            if(lightingPermission&&ap&&hbPressed&&!wasHbPressed){
-              lightingAp1RunStepPure(s.run,true,true,true,ms);
-            }
+            bool strobeDisarmedThisPress=false;
             if(lightingStrobeGesture){
               const bool pullEdge=hbPressed&&!wasHbPressed;
-              const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,pullEdge,s.hs2.armed,s.hs2.armedAtMs);
+              const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,pullEdge,s.hs2.armed,s.hs2.armedAtMs,lightingHsStepMs);
               if(act==LIGHTING_HS_ACTION_ARM){
                 lightingHs2ArmAtPure(s.hs2,ms);
                 s.strobeReleaseNeeded=false;
               }else if(act==LIGHTING_HS_ACTION_DISARM){
                 if(s.hs2.pull)s.strobeReleaseNeeded=true;
                 lightingHs2DisarmPure(s.hs2);
+                strobeDisarmedThisPress=true;
               }
+            }
+            if(lightingPermission&&ap&&hbPressed&&!wasHbPressed&&!strobeDisarmedThisPress){
+              lightingAp1RunStepPure(s.run,true,true,true,ms);
             }
           }
         }
@@ -361,7 +381,7 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
           }
           if(P4_LIGHTING_BODY_TX_SUPPORTED()&&lightingStrobeGesture&&activeTurnSignalVariant==TURN_SIGNAL_STALK){
             const bool pullEdge=(dir==LIGHTING_249_HIGH_BEAM_PULL&&s.prevPull!=LIGHTING_249_HIGH_BEAM_PULL);
-            const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,pullEdge,s.hs2.armed,s.hs2.armedAtMs);
+            const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,pullEdge,s.hs2.armed,s.hs2.armedAtMs,lightingHsStepMs);
             if(act==LIGHTING_HS_ACTION_ARM){
               lightingHs2ArmAtPure(s.hs2,ms);
               s.strobeReleaseNeeded=false;
@@ -552,10 +572,11 @@ static void lightingService(){
       bodyOut.data[7]=teslaAdditiveChecksumPure(0x3e9u,bodyOut.data);s.lastBodyAttempt=now;
     }
 
-    // B2) 无拨杆车型 0x3C2 VCLEFT_switchStatus MUX1 高光按键注入（支持日间/非AP远光闪灯、爆闪、双按与长按锁存）
+    // B2) 无拨杆车型 0x3C2 VCLEFT_switchStatus MUX1 高光按键注入（支持日间/非AP远光闪灯、爆闪、双按、长按锁存与 AP 强制远光补发）
     if(!isStalkCar&&!blinkerBusy&&s.vcleftMux1.valid&&lightingAgeOkPure(now,s.vcleftMux1.ms,1500u)){
-      const bool vcWantOn=bodyStrobeActive?bodyStrobeLevel:s.ext.latchedHighBeam;
-      const bool vcActive=bodyStrobeActive||s.ext.latchedHighBeam;
+      const bool apBeamNeed3c2=(lightingPermission&&ap&&s.run.running)&&!lit;
+      const bool vcWantOn=bodyStrobeActive?bodyStrobeLevel:(s.ext.latchedHighBeam||apBeamNeed3c2);
+      const bool vcActive=bodyStrobeActive||s.ext.latchedHighBeam||apBeamNeed3c2;
       const bool vcRelease=(!vcActive&&s.vcleft3c2Sent);
       const bool vcFlipped=(vcActive&&(vcWantOn!=s.lastVcleftPullSent||!s.vcleft3c2Sent));
       if((vcActive||vcRelease)&&(vcFlipped||uint32_t(now-s.lastVcleftAttempt)>=20u)){

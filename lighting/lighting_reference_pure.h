@@ -970,7 +970,16 @@ static inline bool lightingMaintenanceEnabledPure(uint8_t cfg4) {
 // gesture (see the decompiled high-beam handler); 1500 ms was a
 // guess made before that timer was found and is now too short on a real car.
 static constexpr uint32_t LIGHTING_HS_WINDOW_MS = 3000u;
+// Adjacent pulls must arrive within the configured gap or the chain restarts.
+// A genuine quick triple pull lands ~150-300 ms per pull; a deliberate "two
+// flashes, pause, two flashes" warning to the car ahead pauses >= ~0.5 s
+// between the pairs. 850 ms (amen.15) still stitched that 2+2 pattern into an
+// arm on the third pull, so the default gap is 400 ms. The owner can tune the
+// gap on the lighting page within [MIN, MAX]; only truly consecutive quick
+// pulls count, any perceptible pause breaks the chain.
+static constexpr uint32_t LIGHTING_HS_STEP_MIN_MS = 100u;
 static constexpr uint32_t LIGHTING_HS_STEP_MAX_MS = 850u;
+static constexpr uint32_t LIGHTING_HS_STEP_DEFAULT_MS = 400u;
 static constexpr uint8_t LIGHTING_HS_PULLS_REQUIRED = 3u;
 // A pull is a rising edge; the stalk rests in the idle position between pulls.
 // Three is the operator's own count (the app binds btn 72, "拉3次");
@@ -1257,12 +1266,20 @@ static inline void lightingHsTriplePullResetPure(LightingHsTriplePullPure &s) {
   s = LightingHsTriplePullPure{};
 }
 
+// Clamp a owner-configured adjacent-pull gap into the supported range.
+static inline uint32_t lightingHsStepSanitizePure(uint32_t ms) {
+  if (ms < LIGHTING_HS_STEP_MIN_MS) return LIGHTING_HS_STEP_MIN_MS;
+  if (ms > LIGHTING_HS_STEP_MAX_MS) return LIGHTING_HS_STEP_MAX_MS;
+  return ms;
+}
+
 // Feed one stalk rising edge. `master` is the current strobe switch state and
 // `armedAtMs` when it was raised, so a pull that arrives only ~200 ms after the
 // one that armed the train cannot immediately be read as the closing pull.
 static inline int8_t lightingHsGestureFeedPure(LightingHsTriplePullPure &s, uint32_t nowMs,
                                                bool upPullEdge, bool master,
-                                               uint32_t armedAtMs) {
+                                               uint32_t armedAtMs,
+                                               uint32_t stepMaxMs = LIGHTING_HS_STEP_DEFAULT_MS) {
   if (!upPullEdge) return LIGHTING_HS_ACTION_NONE;
   if (s.pulls != 0u && (uint32_t)(nowMs - s.lastEdgeMs) < LIGHTING_HS_EDGE_GUARD_MS) {
     return LIGHTING_HS_ACTION_NONE;
@@ -1281,7 +1298,7 @@ static inline int8_t lightingHsGestureFeedPure(LightingHsTriplePullPure &s, uint
   }
   if (s.pulls == 0u ||
       (uint32_t)(nowMs - s.windowStartMs) > LIGHTING_HS_WINDOW_MS ||
-      (uint32_t)(nowMs - prevEdgeMs) > LIGHTING_HS_STEP_MAX_MS) {
+      (uint32_t)(nowMs - prevEdgeMs) > stepMaxMs) {
     s.pulls = 0u;
     s.windowStartMs = nowMs;
   }
