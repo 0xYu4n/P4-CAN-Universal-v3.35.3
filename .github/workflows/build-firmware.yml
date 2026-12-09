@@ -1,0 +1,49 @@
+name: Build ESP32-P4 Firmware
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-p4-16m:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run host unit tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -I . tests/test_horn_pulse_host.cpp -o /tmp/test_horn_pulse_host
+          /tmp/test_horn_pulse_host
+
+      - name: Rebuild embedded dashboard
+        run: |
+          python3 tools/build_dashboard.py
+
+      - name: Install arduino-cli and ESP32 core
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR=/usr/local/bin sh
+          arduino-cli config init
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.12 || arduino-cli core install esp32:esp32
+          arduino-cli core list
+
+      - name: Compile ESP32-P4 (postv3 / 16MB Flash)
+        run: |
+          FQBN="esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=qio"
+          mkdir -p build_out release_assets
+          arduino-cli compile --fqbn "$FQBN" --output-dir build_out .
+          cp build_out/P4-CAN-Universal-v3.35.3.ino.bin release_assets/P4-CAN-Universal-v3.35.3-OTA.bin
+          if [ -f build_out/P4-CAN-Universal-v3.35.3.ino.merged.bin ]; then
+            cp build_out/P4-CAN-Universal-v3.35.3.ino.merged.bin release_assets/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin
+          fi
+          ls -lh release_assets/
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: P4-CAN-Universal-v3.35.3-custom-16M
+          path: release_assets/*
+          if-no-files-found: error
