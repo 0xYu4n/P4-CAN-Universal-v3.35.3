@@ -378,6 +378,7 @@ static void p4CanDrainExtra() {
     preheatRuntimeIngestPhysical(frame.bus, frame.can_id, frame.can_dlc, frame.data);
     const uint32_t fsdEpoch=canTxEpochSnapshot(), fsdMs=(uint32_t)millis();
     feifanBatteryObserve(2, (uint16_t)(frame.can_id & 0x7FFUL), frame.can_dlc, frame.data, fsdMs);
+    driveExtraObserve(frame.bus, (uint16_t)(frame.can_id & 0x7FFUL), frame.can_dlc, frame.data, fsdMs);
     feifanBodyObserve(frame.bus, (uint16_t)(frame.can_id & 0x7FFUL), frame.can_dlc, frame.data, fsdMs);
     lightingObserve(frame.bus,(uint16_t)(frame.can_id&0x1fffffffUL),frame.can_dlc,frame.data,fsdEpoch,fsdMs);
     if (activeProfileIsYl() && !canUsbPassive()) feifanS3Observe(P4_BODY, (uint16_t)(frame.can_id & 0x7FFUL), frame.data, frame.can_dlc);
@@ -522,6 +523,7 @@ static void canTaskNativeA(void* arg) {
         preheatRuntimeIngestPhysical(rxf.bus, rxf.can_id, rxf.can_dlc, rxf.data);
       if((rxf.can_id&0xc0000000UL)==0){
         feifanBatteryObserve(0, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
+        driveExtraObserve(rxf.bus, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
         feifanBodyObserve(activeCanAIsBody() ? P4_BODY : (uint8_t)rxf.bus, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
         lightingObserve(rxf.bus,(uint16_t)(rxf.can_id&0x1fffffffUL),rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
         feifanServiceObserve(rxf.can_id&0x1fffffffUL,rxf.data,rxf.can_dlc);
@@ -734,6 +736,7 @@ static void canTaskTwai(void* arg) {
       }
       if(!f.extd && !f.rtr) lightingObserve(p4CanBusB(),(uint16_t)f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       if(!f.extd && !f.rtr) feifanBatteryObserve(1,(uint16_t)f.identifier,f.data_length_code,f.data,stockRxMs);
+      if(!f.extd && !f.rtr) driveExtraObserve(p4CanBusB(),(uint16_t)f.identifier,f.data_length_code,f.data,stockRxMs);
       if(!f.extd && !f.rtr) feifanBodyObserve(p4CanBusB(),(uint16_t)f.identifier,f.data_length_code,f.data,stockRxMs);
       if(!f.extd && !f.rtr) feifanS3Observe(P4_CHASSIS, (uint16_t)f.identifier, f.data, f.data_length_code);
       if(!f.extd && !f.rtr) chinaRestoreEcho(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);

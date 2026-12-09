@@ -81,6 +81,7 @@
 #include "json_writer_arduino.h"
 #include "feifan_battery.h"   // BMS 只读解析（首页电池卡数据源）
 #include "feifan_body_state.h" // 车身门盖/转向角/CAN胎压只读解析
+#include "drive_assist_extra_pure.h" // 多挡动能回收 / 地板油切运动 / 零百与电机功率纯逻辑
 
 #define FW_VERSION "v3.35.3"
 
@@ -96,6 +97,7 @@
 #include "vehicle_logic.h"
 #include "automatic_shift/gear_shift_runtime.h"
 #include "lighting/lighting_runtime.h"
+#include "drive_assist_extra.h"
 #include "seat_memory.h"
 #include "continuous_ap_runtime.h"
 #include "preheat_runtime.h"
@@ -234,6 +236,7 @@ void setup() {
   feifanEapNrLoad();
   serviceSettingsLoad();
   lightingSettingsLoad();
+  driveExtraSettingsLoad();
   seatMemoryLoad();
   continuousApControlLoad();
   nagCfgLoad();

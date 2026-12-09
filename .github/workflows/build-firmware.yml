@@ -16,6 +16,8 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -I . tests/test_horn_pulse_host.cpp -o /tmp/test_horn_pulse_host
           /tmp/test_horn_pulse_host
+          g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -I . tests/test_drive_extra_host.cpp -o /tmp/test_drive_extra_host
+          /tmp/test_drive_extra_host
 
       - name: Rebuild embedded dashboard
         run: |
@@ -30,20 +32,34 @@ jobs:
           arduino-cli core install esp32:esp32@3.3.12 || arduino-cli core install esp32:esp32
           arduino-cli core list
 
-      - name: Compile ESP32-P4 (postv3 / 16MB Flash)
+      - name: Compile ESP32-P4 (postv3 / 16MB Flash - OTA & Full Flash)
         run: |
           FQBN="esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=qio"
-          mkdir -p build_out release_assets
+          mkdir -p build_out release_ota release_full release_all
           arduino-cli compile --fqbn "$FQBN" --output-dir build_out .
-          cp build_out/P4-CAN-Universal-v3.35.3.ino.bin release_assets/P4-CAN-Universal-v3.35.3-OTA.bin
-          if [ -f build_out/P4-CAN-Universal-v3.35.3.ino.merged.bin ]; then
-            cp build_out/P4-CAN-Universal-v3.35.3.ino.merged.bin release_assets/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin
-          fi
-          ls -lh release_assets/
+          cp build_out/P4-CAN-Universal-v3.35.3.ino.bin release_ota/P4-CAN-Universal-v3.35.3-OTA.bin
+          cp build_out/P4-CAN-Universal-v3.35.3.ino.merged.bin release_full/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin
+          cp release_ota/P4-CAN-Universal-v3.35.3-OTA.bin release_all/
+          cp release_full/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin release_all/
+          ls -lh release_all/
 
-      - name: Upload firmware artifacts
+      - name: Upload OTA firmware package
         uses: actions/upload-artifact@v4
         with:
-          name: P4-CAN-Universal-v3.35.3-custom-16M
-          path: release_assets/*
+          name: P4-CAN-Universal-v3.35.3-OTA
+          path: release_ota/P4-CAN-Universal-v3.35.3-OTA.bin
+          if-no-files-found: error
+
+      - name: Upload FULL-16M firmware package
+        uses: actions/upload-artifact@v4
+        with:
+          name: P4-CAN-Universal-v3.35.3-FULL-16M
+          path: release_full/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin
+          if-no-files-found: error
+
+      - name: Upload Combined (OTA + FULL-16M) package
+        uses: actions/upload-artifact@v4
+        with:
+          name: P4-CAN-Universal-v3.35.3-ALL-16M
+          path: release_all/*
           if-no-files-found: error

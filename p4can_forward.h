@@ -8,6 +8,8 @@ struct S3xyCommandRequest;
 struct R79RuntimeStatus;
 
 static inline uint16_t nagModeCNextRawPure(uint16_t previousRaw, uint16_t &seed);
+static inline uint8_t driveExtraCustomRegenSnapshot();
+static inline bool driveExtraKickdownSnapshot(uint8_t &targetRawOut);
 static inline void canTxBarrierMarkFreshPure(CanTxBarrierState &state, uint8_t busBit);
 static inline bool canTxBarrierAllowsPure(const CanTxBarrierState &state, uint32_t expectedEpoch);
 static inline void canRxObserve(uint8_t bus, uint32_t frameNow);

@@ -7207,6 +7207,133 @@ static void httpResetRuntimeStats() {
   server.send(200, "application/json", "{\"ok\":true,\"action\":\"runtime-stats-reset\"}");
 }
 
+static void httpDriveExtraStats() {
+  const uint32_t now = (uint32_t)millis();
+  const FeifanBatterySnapshot batt = feifanBatterySnapshot();
+  const bool battFresh = batt.hvValid && (uint32_t)(now - batt.lastHvMs) <= 1500u;
+
+  portENTER_CRITICAL(&nagCtxMux);
+  const bool speedValid = nagCtx.vehicleSpeedValid && (uint32_t)(now - nagCtx.lastVehicleSpeedMs) <= 500u;
+  const int32_t speedX100 = speedValid ? nagPartySpeedKphX100Pure(nagCtx.vehicleSpeedRaw) : 0;
+  portEXIT_CRITICAL(&nagCtxMux);
+
+  portENTER_CRITICAL(&pedalMapMux);
+  const bool stockValid = pedalMapStockValid && pedalMapStockMs != 0u && (uint32_t)(now - pedalMapStockMs) <= 2000u;
+  const uint8_t stockRaw = pedalMapStockRaw;
+  portEXIT_CRITICAL(&pedalMapMux);
+
+  portENTER_CRITICAL(&driveExtraMux);
+  const uint8_t customRegen = driveExtraState.customRegenRaw;
+  const bool kdEnabled = driveExtraState.kickdownEnabled;
+  const bool kdActive = driveExtraState.kickdown.active;
+  const uint8_t kdThr = driveExtraState.kickdownThresholdPct;
+  const uint8_t kdTarget = driveExtraState.kickdownTargetRaw;
+  const uint32_t kdCount = driveExtraState.kickdown.triggerCount;
+  const uint8_t pedalPct = (driveExtraState.accelPedalMs != 0u && (uint32_t)(now - driveExtraState.accelPedalMs) <= 1000u)
+                               ? driveExtraState.accelPedalPct : 0u;
+  const bool rearFresh = driveExtraState.rearPowerMs != 0u && (uint32_t)(now - driveExtraState.rearPowerMs) <= 1000u;
+  const bool frontFresh = driveExtraState.frontPowerMs != 0u && (uint32_t)(now - driveExtraState.frontPowerMs) <= 1000u;
+  const int16_t rearKwX10 = rearFresh ? driveExtraState.rearPowerKwX10 : 0;
+  const int16_t frontKwX10 = frontFresh ? driveExtraState.frontPowerKwX10 : 0;
+  const DriveDragTimerPure drag = driveExtraState.drag;
+  portEXIT_CRITICAL(&driveExtraMux);
+
+  const int16_t battKwX10 = battFresh ? batt.packPowerKwX10 : 0;
+  const int16_t totalKwX10 = (rearFresh || frontFresh) ? (int16_t)(rearKwX10 + frontKwX10) : battKwX10;
+
+  String json;
+  JsonWriterArduino jw(json);
+  jw.boolean("ok", true);
+  jw.boolean("supported334", activeProfilePedalMapSupported());
+  jw.u32("customRegenRaw", customRegen);
+  jw.string("customRegenName", driveExtraRegenNamePure(customRegen));
+  jw.boolean("kickdownEnabled", kdEnabled);
+  jw.boolean("kickdownActive", kdActive);
+  jw.u32("kickdownThreshold", kdThr);
+  jw.u32("kickdownTarget", kdTarget);
+  jw.u32("kickdownTriggers", kdCount);
+  jw.boolean("stockModeValid", stockValid);
+  jw.u32("stockModeRaw", stockRaw);
+  jw.u32("accelPedalPct", pedalPct);
+  jw.boolean("speedValid", speedValid);
+  jw.i32("speedKphX100", speedX100);
+  jw.i32("rearPowerKwX10", rearKwX10);
+  jw.i32("frontPowerKwX10", frontKwX10);
+  jw.i32("battPowerKwX10", battKwX10);
+  jw.i32("totalPowerKwX10", totalKwX10);
+  jw.u32("dragState", drag.state);
+  jw.u32("dragElapsedMs", drag.elapsedMs);
+  jw.u32("dragLast0To60Ms", drag.last0To60Ms);
+  jw.u32("dragLast0To100Ms", drag.last0To100Ms);
+  jw.u32("dragBest0To100Ms", drag.best0To100Ms);
+  jw.i32("dragRunPeakKwX10", drag.runPeakPowerKwX10);
+  jw.i32("dragSessionPeakKwX10", drag.sessionPeakPowerKwX10);
+  jw.i32("dragPeakRearKwX10", drag.peakRearKwX10);
+  jw.i32("dragPeakFrontKwX10", drag.peakFrontKwX10);
+  jw.finish();
+  server.send(200, "application/json", json);
+}
+
+static void httpDriveExtraUpdate() {
+  portENTER_CRITICAL(&driveExtraMux);
+  uint8_t regen = driveExtraState.customRegenRaw;
+  bool kdEn = driveExtraState.kickdownEnabled;
+  uint8_t kdThr = driveExtraState.kickdownThresholdPct;
+  uint8_t kdTgt = driveExtraState.kickdownTargetRaw;
+  portEXIT_CRITICAL(&driveExtraMux);
+
+  const bool hasRegen = server.hasArg("customRegen");
+  const bool hasKdEn = server.hasArg("kickdownEnabled");
+  const bool hasKdThr = server.hasArg("kickdownThreshold");
+  const bool hasKdTgt = server.hasArg("kickdownTarget");
+  if (!hasRegen && !hasKdEn && !hasKdThr && !hasKdTgt) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"no-setting\"}");
+    return;
+  }
+  if (hasRegen) {
+    const int v = server.arg("customRegen").toInt();
+    if (v < 0 || v > 255 || !driveExtraRegenSelectablePure((uint8_t)v)) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid-regen\"}");
+      return;
+    }
+    regen = (uint8_t)v;
+  }
+  if (hasKdEn) {
+    if (!httpBoolArg("kickdownEnabled", kdEn)) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid-kickdown\"}");
+      return;
+    }
+  }
+  if (hasKdThr) {
+    const int v = server.arg("kickdownThreshold").toInt();
+    if (v < 70 || v > 95) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid-threshold\"}");
+      return;
+    }
+    kdThr = (uint8_t)v;
+  }
+  if (hasKdTgt) {
+    const int v = server.arg("kickdownTarget").toInt();
+    if (v != 1 && v != 2) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid-target\"}");
+      return;
+    }
+    kdTgt = (uint8_t)v;
+  }
+  if (!driveExtraSettingsSave(regen, kdEn, kdThr, kdTgt)) {
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"save-failed\"}");
+    return;
+  }
+  httpDriveExtraStats();
+}
+
+static void httpDriveExtraResetDrag() {
+  portENTER_CRITICAL(&driveExtraMux);
+  driveDragTimerResetAllPure(driveExtraState.drag);
+  portEXIT_CRITICAL(&driveExtraMux);
+  httpDriveExtraStats();
+}
+
 static void webTask(void *arg) {
   P4CAN_SERIAL_PRINTLN("WiFi: Starting AP...");
   while (!p4NetworkAllowsBle()) {
@@ -7249,6 +7376,9 @@ static void webTask(void *arg) {
   if (!vehicleProfileSetupMode && !vehicleProfileNvsError) {
     server.on("/api/lighting/stats",HTTP_GET,httpLightingStats);
     server.on("/api/lighting/update",HTTP_POST,httpLightingUpdate);
+    server.on("/api/drive-extra/stats",HTTP_GET,httpDriveExtraStats);
+    server.on("/api/drive-extra/update",HTTP_POST,httpDriveExtraUpdate);
+    server.on("/api/drive-extra/reset-drag",HTTP_POST,httpDriveExtraResetDrag);
     server.on("/api/seat/stats", HTTP_GET, httpSeatMemoryStats);
     server.on("/api/seat/config", HTTP_POST, httpSeatMemoryConfig);
     server.on("/api/seat/action", HTTP_POST, httpSeatMemoryAction);

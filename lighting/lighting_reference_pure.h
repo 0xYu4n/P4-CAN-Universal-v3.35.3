@@ -759,6 +759,11 @@ static constexpr uint8_t LIGHTING_3E9_D3 = 3u;
 // of the reference "dynamic brake light": the module only raises the request
 // bit and the body controller runs the flash pattern itself.
 static constexpr uint8_t LIGHTING_3E9_DYNAMIC_BRAKE_MASK = 0x40u;
+// DBC 1001 DAS_hazardLightRequest = 2|2 -> d0 bits 3..2 (0=NONE, 1=ON)
+static constexpr uint8_t LIGHTING_3E9_HAZARD_CLEAR_MASK = 0x0Cu;
+static constexpr uint8_t LIGHTING_3E9_HAZARD_ON_SET     = 0x04u;
+static constexpr uint32_t LIGHTING_HARD_BRAKE_HAZARD_HOLD_MS = 3000u;
+static constexpr int32_t  LIGHTING_HARD_BRAKE_HAZARD_MIN_KPH_X100 = 3000; // 30 km/h
 // DBC 1001 DAS_headlightRequest = 0|2 -> d0 bits 1..0, the "free-will high beam"
 // request of the reference firmware's 0x3E9 composer (0x7bd4):
 //   0x7c92  lbu a5,3(s0)      ; s0 is the FRAME base, so 3(s0) is data[0]
@@ -1659,6 +1664,13 @@ static inline void lightingApplyDynamicBrakePure(uint8_t data[8], bool on) {
     data[LIGHTING_3E9_D2] =
         (uint8_t)(data[LIGHTING_3E9_D2] & (uint8_t)~LIGHTING_3E9_DYNAMIC_BRAKE_MASK);
   }
+}
+
+static inline void lightingApplyHazardPure(uint8_t data[8], bool on) {
+  if (data == nullptr) return;
+  data[LIGHTING_3E9_D0] =
+      (uint8_t)((data[LIGHTING_3E9_D0] & (uint8_t)~LIGHTING_3E9_HAZARD_CLEAR_MASK) |
+                (on ? LIGHTING_3E9_HAZARD_ON_SET : 0x00u));
 }
 
 // ---------------------------------------------------------------------------

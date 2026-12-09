@@ -2144,7 +2144,13 @@ static bool pedalMapObserveAndPrepare(const uint8_t *srcData, uint8_t dlc, uint8
     return true;
   }
 
-  if (!active || stock==target) return false;
+  uint8_t kdTarget = 1u;
+  const bool kdActive = driveExtraKickdownSnapshot(kdTarget);
+  const uint8_t customRegen = driveExtraCustomRegenSnapshot();
+  const bool wantPedalOverride = kdActive ? (stock != kdTarget) : (active && stock != target);
+  const uint8_t desiredPedal = kdActive ? kdTarget : target;
+  const bool wantRegenOverride = (customRegen != DRIVE_REGEN_RAW_STOCK) && (srcData[2] != customRegen);
+  if (!wantPedalOverride && !wantRegenOverride) return false;
 
   txEpoch=canTxEpochSnapshot();
   // Re-read volatile session ownership after the epoch snapshot. AP Drive
@@ -2152,7 +2158,12 @@ static bool pedalMapObserveAndPrepare(const uint8_t *srcData, uint8_t dlc, uint8
   portENTER_CRITICAL(&pedalMapMux);
   active=pedalMapSession.active; target=pedalMapSession.targetRaw;
   portEXIT_CRITICAL(&pedalMapMux);
-  if (!active || stock==target) return false;
+  const bool kdActive2 = driveExtraKickdownSnapshot(kdTarget);
+  const uint8_t customRegen2 = driveExtraCustomRegenSnapshot();
+  const bool wantPedal2 = kdActive2 ? (stock != kdTarget) : (active && stock != target);
+  const uint8_t desiredPedal2 = kdActive2 ? kdTarget : target;
+  const bool wantRegen2 = (customRegen2 != DRIVE_REGEN_RAW_STOCK) && (srcData[2] != customRegen2);
+  if (!wantPedal2 && !wantRegen2) return false;
   if (!manualDrivingGateOpen(now) || summonLoadSheddingActive() ||
       (requireTwaiAdmission && !twaiNonSummonAdmissionOpen())) {
     portENTER_CRITICAL(&pedalMapMux); pedalMapBlocked++; portEXIT_CRITICAL(&pedalMapMux);
@@ -2160,7 +2171,8 @@ static bool pedalMapObserveAndPrepare(const uint8_t *srcData, uint8_t dlc, uint8
   }
 
   memcpy(outData, srcData, 8);
-  writeBitsLE(outData,5,2,target);
+  if (wantPedal2) writeBitsLE(outData,5,2,desiredPedal2);
+  if (wantRegen2) outData[2] = customRegen2;
   uint8_t ctr=(uint8_t)readBitsLE(outData,52,4);
   ctr=(uint8_t)((ctr+1)&0x0F);
   writeBitsLE(outData,52,4,ctr);

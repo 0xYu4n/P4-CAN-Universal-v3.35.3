@@ -1,0 +1,181 @@
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "drive_assist_extra_pure.h"
+
+using portMUX_TYPE = int;
+using esp_err_t = int;
+constexpr int portMUX_INITIALIZER_UNLOCKED = 0, pdTRUE = 1, ESP_OK = 0;
+constexpr uint8_t P4_BODY = 0, P4_CHASSIS = 1, STALK_IDLE = 0, TURN_SIGNAL_STALK = 1;
+constexpr uint8_t TESLA_GEAR_R = 2, TESLA_GEAR_N = 3, TESLA_GEAR_D = 4;
+#define pdMS_TO_TICKS(x) (x)
+
+int canTxBarrierMutex = 1, stateMux = 0, nagCtxMux = 0, blinkAMux = 0;
+bool held = false, ready = true, passive = false, canTxAdministrativeHold = false, admission = true;
+uint32_t now = 1000;
+struct { uint32_t epoch = 3; } canTxBarrierState;
+bool gateAPActive = false, dasAutopilotStateValid = true;
+uint8_t dasAutopilotState4 = 0, gear118Raw = TESLA_GEAR_D, activeTurn = 0, activeTurnSignalVariant = 1;
+uint32_t lastDASStatusMillis = 1000, gear118Ms = 1000;
+struct { bool vehicleSpeedValid = true; uint32_t lastVehicleSpeedMs = 1000; uint16_t vehicleSpeedRaw = 1000; } nagCtx;
+struct { uint8_t pendingDir = 0; } blinkerTxRequestState;
+struct FeifanBodySnapshot {
+  bool valid129 = false;
+  uint32_t last129Ms = 0;
+  int16_t steeringDeciDeg = 0;
+  bool valid3F5 = false;
+  uint32_t last3F5Ms = 0;
+  bool turnLeftOn = false;
+  bool turnRightOn = false;
+  bool hazardOn = false;
+};
+FeifanBodySnapshot feifanBodySnapshot() { return FeifanBodySnapshot{}; }
+
+void portENTER_CRITICAL(int *) {}
+void portEXIT_CRITICAL(int *) {}
+int xSemaphoreTake(int, int) { if (held) return 0; held = true; return 1; }
+void xSemaphoreGive(int) { assert(held); held = false; }
+uint32_t millis() { return now; }
+bool canUsbPassive() { return passive; }
+bool p4CanAllRunning() { return ready; }
+uint8_t p4CanBusB() { return 1; }
+bool twaiNonSummonAdmissionOpen() { return admission; }
+void vTaskDelay(int) {}
+
+struct CanFrame { uint32_t can_id = 0; uint8_t can_dlc = 0, bus = 0, data[8] = {}; };
+std::vector<CanFrame> sent;
+bool txSuccess = true;
+int p4CanSendFrame(const CanFrame *f) { assert(held); sent.push_back(*f); return txSuccess ? 0 : -1; }
+
+std::map<std::string, uint32_t> nvsStore;
+bool writeOk = true;
+struct Preferences {
+  bool begin(const char *, bool) { return true; }
+  uint32_t getUInt(const char *k, uint32_t def) { return nvsStore.count(k) ? nvsStore[k] : def; }
+  size_t putUInt(const char *k, uint32_t v) { if (!writeOk) return 0; nvsStore[k] = v; return 4; }
+  void end() {}
+};
+
+#include "runtime_gate_pure.h"
+#include "lighting/lighting_runtime.h"
+
+static void feedBody3E9() {
+  uint8_t d[8] = {0xF1, 0x08, 0x20, 0x00, 0x00, 0x00, 0x30, 0x00};
+  d[7] = teslaAdditiveChecksumPure(0x3E9u, d);
+  lightingObserve(P4_BODY, 0x3E9u, 8, d, 3, now);
+}
+
+static void feedBrake39D(bool pressed, bool hard) {
+  uint8_t d[8] = {};
+  d[2] = pressed ? 2u : 0u;
+  d[3] = hard ? 81u : 0u;
+  lightingObserve(P4_CHASSIS, 0x39Du, 5, d, 3, now);
+}
+
+int main() {
+  // ── 1. 测试 0x118 油门踏板与 0x266/0x2E5 逆变器功率解码 ──
+  uint8_t d118[8] = {0, 0, 0, 0, 213, 0, 0, 0}; // 213 * 0.4 = 85.2% -> 85%
+  assert(driveExtraDecodeAccelPedalPctPure(d118, 8) == 85u);
+
+  uint8_t pPos[8] = {0x90, 0x01, 0, 0, 0, 0, 0, 0}; // 0x190 = 400 -> 200.0 kW = 2000 (0.1kW)
+  assert(driveExtraDecodeInverterPowerKwX10Pure(pPos, 8) == 2000);
+  uint8_t pNeg[8] = {0xEC, 0x07, 0, 0, 0, 0, 0, 0}; // 0x7EC -> sign-ext -20 -> -10.0 kW = -100
+  assert(driveExtraDecodeInverterPowerKwX10Pure(pNeg, 8) == -100);
+
+  // ── 2. 测试多挡动能回收校验 ──
+  assert(driveExtraRegenSanitizePure(DRIVE_REGEN_RAW_0) == 0u);
+  assert(driveExtraRegenSanitizePure(DRIVE_REGEN_RAW_25) == 5u);
+  assert(driveExtraRegenSanitizePure(DRIVE_REGEN_RAW_50) == 10u);
+  assert(driveExtraRegenSanitizePure(DRIVE_REGEN_RAW_75) == 15u);
+  assert(driveExtraRegenSanitizePure(DRIVE_REGEN_RAW_100) == 20u);
+  assert(driveExtraRegenSanitizePure(99u) == DRIVE_REGEN_RAW_STOCK);
+
+  // ── 3. 测试地板油切运动状态机（80ms 防抖触发，松油门 4000ms 自动恢复）──
+  DriveKickdownPure kd = {};
+  assert(!driveKickdownStepPure(kd, true, true, 86u, 85u, 1000u) && !kd.active);
+  assert(!driveKickdownStepPure(kd, true, true, 88u, 85u, 1050u) && !kd.active);
+  assert(driveKickdownStepPure(kd, true, true, 90u, 85u, 1080u) && kd.active && kd.triggerCount == 1u);
+  // 油门回落到 30%，3999ms 仍保持运动模式
+  assert(!driveKickdownStepPure(kd, true, true, 30u, 85u, 2000u) && kd.active);
+  assert(!driveKickdownStepPure(kd, true, true, 30u, 85u, 5999u) && kd.active);
+  // 满 4000ms 自动恢复舒适模式
+  assert(driveKickdownStepPure(kd, true, true, 30u, 85u, 6000u) && !kd.active);
+
+  // ── 4. 测试 0-100 km/h 零百计时器 + 峰值功率 ──
+  DriveDragTimerPure drag = {};
+  driveDragTimerStepPure(drag, true, 0, 0, 1000u);
+  assert(drag.state == DRIVE_DRAG_IDLE);
+  driveDragTimerStepPure(drag, true, 0, 0, 1300u);
+  assert(drag.state == DRIVE_DRAG_READY);
+  driveDragTimerStepPure(drag, true, 200, 1800, 1500u); // 起步 (2.0 km/h)
+  assert(drag.state == DRIVE_DRAG_RUNNING);
+  driveDragTimerStepPure(drag, true, 6100, 3200, 3900u); // 2.40s 破 60
+  assert(drag.last0To60Ms == 2400u);
+  driveDragTimerStepPure(drag, true, 10100, 3500, 5850u); // 4.35s 破 100
+  assert(drag.state == DRIVE_DRAG_FINISHED);
+  assert(drag.last0To100Ms == 4350u && drag.best0To100Ms == 4350u);
+  assert(drag.runPeakPowerKwX10 == 3500);
+
+  // ── 5. 测试倒车自动双闪（0x3E9 d0 bits 3..2 == 0x04，且不破坏 d0 bits 1..0）──
+  lightingState = {};
+  sent.clear();
+  now = 1000;
+  feedBody3E9();
+  lightingReverseHazard = true;
+  lightingHardBrakeHazard = false;
+  gear118Raw = TESLA_GEAR_R;
+  gear118Ms = now;
+  lightingService();
+  assert(lightingState.autoHazardActive);
+  assert(!sent.empty() && sent.back().can_id == 0x3E9u);
+  assert((sent.back().data[0] & 0x0Cu) == 0x04u); // hazard ON
+  assert((sent.back().data[0] & 0x03u) == 0x01u); // 原厂低 2 位保持不变
+
+  // 退出 R 挡超过 250ms 后自动关闭双闪
+  now = 1300;
+  gear118Raw = TESLA_GEAR_D;
+  gear118Ms = now;
+  lightingService();
+  assert(!lightingState.autoHazardActive);
+  assert((sent.back().data[0] & 0x0Cu) == 0x00u);
+
+  // ── 6. 测试急刹自动双闪（D 挡 >= 30 km/h 急刹保持 3 秒）──
+  lightingReverseHazard = false;
+  lightingHardBrakeHazard = true;
+  now = 2000;
+  gear118Raw = TESLA_GEAR_D;
+  gear118Ms = now;
+  nagCtx.lastVehicleSpeedMs = now;
+  nagCtx.vehicleSpeedRaw = 2000; // > 30 km/h
+  feedBody3E9();
+  feedBrake39D(true, true);
+  lightingService();
+  assert(lightingState.autoHazardActive);
+  assert((sent.back().data[0] & 0x0Cu) == 0x04u);
+
+  // 松开刹车 1 秒后仍保持双闪
+  now = 3000;
+  gear118Ms = now;
+  nagCtx.lastVehicleSpeedMs = now;
+  feedBrake39D(false, false);
+  lightingService();
+  assert(lightingState.autoHazardActive);
+
+  // 满 3 秒后自动熄灭双闪
+  now = 5050;
+  gear118Ms = now;
+  nagCtx.lastVehicleSpeedMs = now;
+  feedBody3E9();
+  feedBrake39D(false, false);
+  lightingService();
+  assert(!lightingState.autoHazardActive);
+  assert((sent.back().data[0] & 0x0Cu) == 0x00u);
+
+  std::cout << "test_drive_extra_host PASSED\n";
+  return 0;
+}

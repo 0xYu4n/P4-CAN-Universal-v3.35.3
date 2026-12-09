@@ -31,7 +31,8 @@ struct LightingRuntime {
   bool brakeSeen[2]={}; uint32_t brakeMs[2]={};
   uint8_t prevPush=0, prevPull=0, beam5=0, beamD4=0, beam6=3;
   uint32_t carPushMs=0, beam5Ms=0, beam6Ms=0;
-  bool dynSent=false, horn3e9Sent=false;
+  bool dynSent=false, horn3e9Sent=false, autoHazardSent=false, autoHazardActive=false;
+  uint32_t revHazardHoldUntilMs=0, hardBrakeHazardUntilMs=0;
   bool strobeReleaseNeeded=false, lastStrobePullSent=false;
   bool lastHornPullSent=false;
   uint8_t rearFogBurstEdges=0;
@@ -72,6 +73,8 @@ static bool lightingFrontFogFollowStrobe=false;
 static bool lightingCorneringFog=false;
 static bool lightingFrontFogManual=false;
 static bool lightingHornPulse=true;
+static bool lightingReverseHazard=false;
+static bool lightingHardBrakeHazard=false;
 static uint32_t lightingTxOk=0,lightingTxFail=0;
 
 static bool lightingApSnapshot(uint32_t now) {
@@ -103,13 +106,15 @@ static void lightingSettingsLoad(){
     lightingFrontFogFollowStrobe=(ext&0x40u)!=0u;
     lightingFrontFogManual=(ext&0x80u)!=0u;
     lightingHornPulse=((ext&0x200u)!=0u)?((ext&0x100u)!=0u):true;
+    lightingReverseHazard=(ext&0x400u)!=0u;
+    lightingHardBrakeHazard=(ext&0x800u)!=0u;
   }
 }
-static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow=false,bool frontFogManual=false,bool hornPulse=true){
+static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow=false,bool frontFogManual=false,bool hornPulse=true,bool reverseHazard=false,bool hardBrakeHazard=false){
   doubleFlashCount=lightingDoubleFlashSanitizePure(doubleFlashCount);
   if(!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
   Preferences p;bool saved=false;
-  const uint32_t value=0x80000000u|(stalklessGesture?0x01u:0u)|(uint32_t(doubleFlashCount)<<1)|(lowBeamFollow?0x10u:0u)|(corneringFog?0x20u:0u)|(frontFogFollow?0x40u:0u)|(frontFogManual?0x80u:0u)|(hornPulse?0x100u:0u)|0x200u;
+  const uint32_t value=0x80000000u|(stalklessGesture?0x01u:0u)|(uint32_t(doubleFlashCount)<<1)|(lowBeamFollow?0x10u:0u)|(corneringFog?0x20u:0u)|(frontFogFollow?0x40u:0u)|(frontFogManual?0x80u:0u)|(hornPulse?0x100u:0u)|0x200u|(reverseHazard?0x400u:0u)|(hardBrakeHazard?0x800u:0u);
   if(p.begin("features",false)){
     saved=p.putUInt("lighting_ext",value)==sizeof(uint32_t)&&p.getUInt("lighting_ext",0)==value;
     p.end();
@@ -129,6 +134,8 @@ static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCou
     lightingFrontFogFollowStrobe=frontFogFollow;
     lightingFrontFogManual=frontFogManual;
     lightingHornPulse=hornPulse;
+    lightingReverseHazard=reverseHazard;
+    lightingHardBrakeHazard=hardBrakeHazard;
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
   xSemaphoreGive(canTxBarrierMutex);return saved;
@@ -424,7 +431,7 @@ static void lightingService(){
   bool vcleftMux0NextSent=false,vcleftMux0NextLevel=false,vcleftMux0RelStep=false;
   CanFrame fogOut={};fogOut.bus=P4_BODY;bool sendFog=false;
   uint8_t stalkCounter=0,bodyCounter=0;
-  bool requested=false,wantRearFogOn=false,isBurstEdge=false,horn3e9Next=false,fogHoldOffStep=false;
+  bool requested=false,autoHazardWant=false,wantRearFogOn=false,isBurstEdge=false,horn3e9Next=false,fogHoldOffStep=false;
   bool extBodyNext=false,wantFrontFogOn=false,touchFrontFog=false,cornerHoldOffStep=false;
   bool frontFogStrobeStep=false,frontFogStrobeRelease=false;
   portENTER_CRITICAL(&lightingSettingsMux);
@@ -432,6 +439,7 @@ static void lightingService(){
   if(s.epoch!=epoch){s=LightingRuntime{};s.epoch=epoch;}
   if(!transport){
     s.run={};s.train={};s.dynamic={};s.dynSent=false;s.horn3e9Sent=false;
+    s.autoHazardSent=false;s.autoHazardActive=false;s.revHazardHoldUntilMs=0u;s.hardBrakeHazardUntilMs=0u;
     s.extBody3e9Sent=false;s.extStalk249Sent=false;s.vcleft3c2Sent=false;s.lastVcleftPullSent=false;
     s.vcleftMux0Sent=false;s.lastVcleftMux0Level=false;s.vcleftMux0FollowPending=false;s.vcleftMux0EchoPending=false;
     lightingHs2ResetPure(s.hs2);s.strobeReleaseNeeded=false;
@@ -463,6 +471,23 @@ static void lightingService(){
     const bool driveFresh=gearMs!=0u&&lightingAgeOkPure(now,gearMs,500u)&&speedValid;
     lightingDynHighStepPure(s.dynamic,driveFresh?lightingBrakeMode:0u,brake.brake,brake.hard,gear,driveFresh?speed:0);
     requested=s.dynamic.requested;
+    // 倒车/急刹自动双闪（0x3E9 d0 bits 3..2）
+    const bool revHazardRaw=lightingReverseHazard&&gearMs!=0u&&lightingAgeOkPure(now,gearMs,1000u)&&gear==TESLA_GEAR_R;
+    if(revHazardRaw){
+      const uint32_t hold=now+250u;
+      s.revHazardHoldUntilMs=hold?hold:1u;
+    }else if(s.revHazardHoldUntilMs!=0u&&(int32_t)(now-s.revHazardHoldUntilMs)>=0){
+      s.revHazardHoldUntilMs=0u;
+    }
+    const bool hardBrakeTrigger=lightingHardBrakeHazard&&driveFresh&&gear==TESLA_GEAR_D&&brake.hard&&speed>=LIGHTING_HARD_BRAKE_HAZARD_MIN_KPH_X100;
+    if(hardBrakeTrigger){
+      const uint32_t hold=now+LIGHTING_HARD_BRAKE_HAZARD_HOLD_MS;
+      s.hardBrakeHazardUntilMs=hold?hold:1u;
+    }else if(s.hardBrakeHazardUntilMs!=0u&&(!lightingHardBrakeHazard||(!brake.hard&&(int32_t)(now-s.hardBrakeHazardUntilMs)>=0))){
+      s.hardBrakeHazardUntilMs=0u;
+    }
+    autoHazardWant=(lightingReverseHazard&&s.revHazardHoldUntilMs!=0u)||(lightingHardBrakeHazard&&s.hardBrakeHazardUntilMs!=0u);
+    s.autoHazardActive=autoHazardWant;
     bool fresh=false,lit=false,cancel=false;
     lightingBeamReportPure(now,s.beam6Ms,s.beam6,s.beam5Ms,s.beam5,fresh,lit,cancel,s.beamD4,s.beam5Ms!=0u);
     LightingAp1TopupEventPure event={};
@@ -553,9 +578,11 @@ static void lightingService(){
     const bool bodyReleaseNow=(!bodyStrobeActive&&(s.extBody3e9Sent||s.horn3e9Sent||(!isStalkCar&&(s.strobeReleaseNeeded||s.ext.releaseNeeded||s.horn.releaseNeeded))));
     const bool bodyFlipped=(bodyStrobeActive&&(bodyStrobeLevel!=s.lastBodyStrobePullSent||!s.extBody3e9Sent));
     if(s.body.valid&&lightingAgeOkPure(now,s.body.ms,3000u)&&(bodyFlipped||bodyReleaseNow||uint32_t(now-s.lastBodyAttempt)>=20u)&&
-       (beam||requested||s.dynSent||bodyStrobeActive||bodyReleaseNow)){
+       (beam||requested||s.dynSent||autoHazardWant||s.autoHazardSent||bodyStrobeActive||bodyReleaseNow)){
       sendBody=true;bodyOut.can_id=0x3e9u;bodyOut.can_dlc=8;memcpy(bodyOut.data,s.body.data,8);
       if(requested)lightingApplyDynamicBrakePure(bodyOut.data,true);
+      if(autoHazardWant)lightingApplyHazardPure(bodyOut.data,true);
+      else if(s.autoHazardSent)lightingApplyHazardPure(bodyOut.data,false);
       if(bodyStrobeActive){
         lightingApplyStrobeDecision3E9Pure(bodyOut.data,bodyStrobeLevel,lightingLowBeamFollowStrobe);
         extBodyNext=true;horn3e9Next=hornActiveNow;
@@ -757,7 +784,7 @@ static void lightingService(){
     if(result==ESP_OK){
       lightingTxOk++;
       s.body.counter=bodyCounter;s.body.sent=true;s.body.sentMs=now;memcpy(s.body.last,bodyOut.data,8);
-      s.dynSent=requested;s.horn3e9Sent=horn3e9Next;s.extBody3e9Sent=extBodyNext;
+      s.dynSent=requested;s.autoHazardSent=autoHazardWant;s.horn3e9Sent=horn3e9Next;s.extBody3e9Sent=extBodyNext;
     }else lightingTxFail++;
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
@@ -843,7 +870,11 @@ static void lightingService(){
   }
   xSemaphoreGive(canTxBarrierMutex);
 }
-static void lightingTask(void*){for(;;){lightingService();vTaskDelay(pdMS_TO_TICKS(5));}}
+static void lightingTask(void*){for(;;){lightingService();
+#ifdef DRIVE_EXTRA_RUNTIME_READY
+  driveExtraStepDragFromTelemetry(millis());
+#endif
+  vTaskDelay(pdMS_TO_TICKS(5));}}
 
 // Host integration: blink A lets the 0x249 route yield while strobe/AP owns it.
 static bool lightingStrobeOwns249(){
