@@ -214,7 +214,7 @@ int main(){
   {Fixture f;f.run();for(int i=0;i<100;++i){f.occupancy=i&3;f.step();CHECK(f.result().candidate==Candidate::Forward);}}
   for(int raw:{0,501,511}){Fixture f;f.front[3]=raw;f.run();CHECK(f.result().candidate==Candidate::None);
    CHECK(f.result().reason==(raw==0?Reason::ProbeBlocked:raw==511?Reason::ProbeUnavailable:Reason::ProbeUnknown));}
-  for(int g:{0,3,7}){Fixture f;f.gear=g;f.run();CHECK(f.result().reason==Reason::GearInvalid);}
+  for(int g:{0,5,7}){Fixture f;f.gear=g;f.run();CHECK(f.result().reason==Reason::GearInvalid);}
   {Fixture f;f.run();f.brake=0x2F;f.step();CHECK(f.result().reason==Reason::BrakeReleased);}
   {Fixture f;f.run();f.brake=0xEF;f.step();CHECK(f.result().reason==Reason::BrakeInvalid);}
   {Fixture f;f.run();f.brake=0x4F;f.step();CHECK(f.result().reason==Reason::BrakeReleased);}

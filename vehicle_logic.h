@@ -79,6 +79,9 @@ static bool summonRangeEnabled = false;
 static bool summonRangeCarPosValid = false;
 static uint8_t summonRangeCarPosRaw[8] = {};
 static uint32_t summonRangeCarPosMs = 0u, summonRangeCarPosEpoch = 0u, summonRangeCarPosRx = 0u;
+static bool summonRangeLastGoodCarPosValid = false;
+static uint8_t summonRangeLastGoodCarPosRaw[8] = {};
+static uint32_t summonRangeWakeEpoch = 0u, summonRangeWakeEpochMs = 0u;
 static bool summonRangePhoneStockValid = false;
 static uint8_t summonRangePhoneStockRaw[8] = {};
 static uint32_t summonRangePhoneStockMs = 0u, summonRangePhoneStockEpoch = 0u, summonRangePhoneStockRx = 0u;
@@ -119,10 +122,18 @@ static bool summonRangeTrySendLocked(uint32_t nowMs, uint32_t epoch, bool period
       (int32_t)(nowMs - summonRangeBackoffUntilMs) < 0) {
     return false;
   }
-  if (!summonRangeCarPosValid || summonRangeCarPosEpoch != epoch ||
-      (uint32_t)(nowMs - summonRangeCarPosMs) > SUMMON_RANGE_STALE_MS) {
+  if (summonRangeWakeEpoch != epoch) {
+    summonRangeWakeEpoch = epoch;
+    summonRangeWakeEpochMs = nowMs ? nowMs : 1u;
+  }
+  const bool carPosFresh = summonRangeCarPosValid && summonRangeCarPosEpoch == epoch &&
+      (uint32_t)(nowMs - summonRangeCarPosMs) <= SUMMON_RANGE_STALE_MS;
+  const bool wakeCacheUsable = !carPosFresh && summonRangeLastGoodCarPosValid &&
+      (uint32_t)(nowMs - summonRangeWakeEpochMs) <= SUMMON_RANGE_WAKE_CACHE_MS;
+  if (!carPosFresh && !wakeCacheUsable) {
     return false;
   }
+  const uint8_t *effectiveCarPos = carPosFresh ? summonRangeCarPosRaw : summonRangeLastGoodCarPosRaw;
   if (!summonRangePhoneStockValid || summonRangePhoneStockEpoch != epoch ||
       (uint32_t)(nowMs - summonRangePhoneStockMs) > SUMMON_RANGE_STALE_MS) {
     return false;
@@ -143,7 +154,7 @@ static bool summonRangeTrySendLocked(uint32_t nowMs, uint32_t epoch, bool period
   // 允许正常 CAN 仲裁重传（已有 busHealthy TEC<32 与 5s 原车心跳门控防 BUS_OFF），
   // 避免 ss=1 在低优先级 0x3DB 遇到高优先级帧时大量丢帧并触发退避露出原车手机位置。
   out.ss = 0;
-  if (!summonRangeApplyPure(summonRangeCarPosRaw, summonRangePhoneStockRaw, out.data)) {
+  if (!summonRangeApplyPure(effectiveCarPos, summonRangePhoneStockRaw, out.data)) {
     return false;
   }
   const esp_err_t err = p4CanSendB(&out, 0);
@@ -163,10 +174,14 @@ static inline void summonRangeObserve309(const twai_message_t &src, uint32_t epo
   if (!summonRangeSupported() || src.extd || src.rtr || src.identifier != SUMMON_RANGE_CAR_POS_ID ||
       src.data_length_code != 8u || epoch == 0u) return;
   portENTER_CRITICAL(&summonRangeMux);
-  memcpy(summonRangeCarPosRaw, src.data, 8u);
-  summonRangeCarPosValid = true;
-  summonRangeCarPosMs = nowMs ? nowMs : 1u;
-  summonRangeCarPosEpoch = epoch;
+  if (summonRangeCoordsNonZeroPure(src.data)) {
+    memcpy(summonRangeLastGoodCarPosRaw, src.data, 8u);
+    summonRangeLastGoodCarPosValid = true;
+    memcpy(summonRangeCarPosRaw, src.data, 8u);
+    summonRangeCarPosValid = true;
+    summonRangeCarPosMs = nowMs ? nowMs : 1u;
+    summonRangeCarPosEpoch = epoch;
+  }
   if (summonRangeCarPosRx != UINT32_MAX) ++summonRangeCarPosRx;
   portEXIT_CRITICAL(&summonRangeMux);
 }
