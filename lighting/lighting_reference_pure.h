@@ -1862,6 +1862,105 @@ static inline bool lightingHornFlashStepPure(LightingHornFlashPure &s, bool enab
 }
 
 // ---------------------------------------------------------------------------
+// 长按 2 秒脉冲喇叭（脉冲鸣笛）：按住方向盘喇叭 >= 2000 ms 后进入高频脉冲，
+// 松开喇叭立即停止并发送释放帧。
+// ---------------------------------------------------------------------------
+
+static constexpr uint32_t LIGHTING_HORN_PULSE_HOLD_MS = 2000u;
+static constexpr uint32_t LIGHTING_HORN_PULSE_HALF_MS = 80u;
+
+struct LightingHornPulsePure {
+  bool prevPressed;
+  bool pressed;
+  bool active;
+  bool level;
+  bool releaseNeeded;
+  uint32_t pressStartMs;
+  uint32_t lastEdgeMs;
+  uint32_t lastMux0Ms;
+};
+
+static inline void lightingHornPulseResetPure(LightingHornPulsePure &s) {
+  s = LightingHornPulsePure{};
+}
+
+static inline void lightingHornPulseObservePure(LightingHornPulsePure &s, bool enabled,
+                                                bool pressedNow, bool validMux0,
+                                                uint32_t nowMs) {
+  if (!validMux0) return;
+  const uint32_t stamp = nowMs != 0u ? nowMs : 1u;
+  s.lastMux0Ms = stamp;
+  if (!enabled) {
+    if (s.active) s.releaseNeeded = true;
+    s.active = false;
+    s.level = false;
+    s.pressStartMs = 0u;
+    s.pressed = false;
+    s.prevPressed = pressedNow;
+    return;
+  }
+  if (pressedNow && !s.prevPressed) {
+    s.pressStartMs = stamp;
+  } else if (!pressedNow && s.prevPressed) {
+    if (s.active) {
+      s.active = false;
+      s.level = false;
+      s.releaseNeeded = true;
+    }
+    s.pressStartMs = 0u;
+  }
+  s.pressed = pressedNow;
+  s.prevPressed = pressedNow;
+}
+
+static inline bool lightingHornPulseStepPure(LightingHornPulsePure &s, bool enabled,
+                                             uint32_t nowMs) {
+  const uint32_t stamp = nowMs != 0u ? nowMs : 1u;
+  if (s.pressed && s.lastMux0Ms != 0u &&
+      (uint32_t)(stamp - s.lastMux0Ms) >= LIGHTING_HORN_STALE_MS) {
+    s.pressed = false;
+    s.prevPressed = false;
+    s.pressStartMs = 0u;
+    if (s.active) {
+      s.active = false;
+      s.level = false;
+      s.releaseNeeded = true;
+    }
+  }
+  if (!enabled) {
+    if (s.active) {
+      s.active = false;
+      s.level = false;
+      s.releaseNeeded = true;
+    }
+    s.pressStartMs = 0u;
+    return false;
+  }
+  if (!s.active) {
+    if (s.pressed && s.pressStartMs != 0u &&
+        (uint32_t)(stamp - s.pressStartMs) >= LIGHTING_HORN_PULSE_HOLD_MS) {
+      // 刚持续鸣笛满 2 秒，首拍先断开 80 ms 以立即产生明显的脉冲节奏。
+      s.active = true;
+      s.level = false;
+      s.lastEdgeMs = stamp;
+      s.releaseNeeded = false;
+    }
+    return false;
+  }
+  if (!s.pressed) {
+    s.active = false;
+    s.level = false;
+    s.releaseNeeded = true;
+    return false;
+  }
+  if ((uint32_t)(stamp - s.lastEdgeMs) >= LIGHTING_HORN_PULSE_HALF_MS) {
+    s.lastEdgeMs = stamp;
+    s.level = !s.level;
+  }
+  return s.level;
+}
+
+// ---------------------------------------------------------------------------
 // 无拨杆/通用远光扩展手势：
 //   1) 单次长按 (>=1500 ms)：切换「强制远光锁存」
 //   2) 二段长按 (短按释放后 <=1500 ms 内再次按住 >=500 ms)：按住持续爆闪，松开即停

@@ -18,7 +18,7 @@ struct LightingTemplate {
 };
 struct LightingRuntime {
   uint32_t epoch=0;
-  LightingTemplate stalk, body, vcCtrl, vcleftMux1;
+  LightingTemplate stalk, body, vcCtrl, vcleftMux1, vcleftMux0;
   bool vcCtrlBodySeen=false;
   LightingAp1RunPure run={};
   LightingAp1PushPure train={};
@@ -26,6 +26,7 @@ struct LightingRuntime {
   LightingHs2Pure hs2={};
   LightingHsTriplePullPure hsGesture={};
   LightingHornFlashPure horn={};
+  LightingHornPulsePure hornPulse={};
   LightingBrakeSignalPure brake[2]={};
   bool brakeSeen[2]={}; uint32_t brakeMs[2]={};
   uint8_t prevPush=0, prevPull=0, beam5=0, beamD4=0, beam6=3;
@@ -48,9 +49,10 @@ struct LightingRuntime {
   LightingExtGesturePure ext={};
   LightingCorneringPure cornering={};
   bool extBody3e9Sent=false, extStalk249Sent=false, vcleft3c2Sent=false, lastExtPullSent=false, lastBodyStrobePullSent=false, lastVcleftPullSent=false;
+  bool vcleftMux0Sent=false, lastVcleftMux0Level=false, vcleftMux0FollowPending=false, vcleftMux0EchoPending=false;
   bool corneringFollowPending=false, corneringAsserted=false;
   bool frontFogStrobeAsserted=false, frontFogStrobeSent=false;
-  uint32_t lastBodyAttempt=0, lastStalkAttempt=0, lastVcleftAttempt=0, strobeConflicts=0;
+  uint32_t lastBodyAttempt=0, lastStalkAttempt=0, lastVcleftAttempt=0, lastVcleftMux0Attempt=0, strobeConflicts=0;
   uint8_t stalkEchoRing[6][4]={};
   uint32_t stalkEchoMs[6]={};
   uint8_t stalkEchoHead=0;
@@ -69,6 +71,7 @@ static bool lightingLowBeamFollowStrobe=false;
 static bool lightingFrontFogFollowStrobe=false;
 static bool lightingCorneringFog=false;
 static bool lightingFrontFogManual=false;
+static bool lightingHornPulse=true;
 static uint32_t lightingTxOk=0,lightingTxFail=0;
 
 static bool lightingApSnapshot(uint32_t now) {
@@ -99,13 +102,14 @@ static void lightingSettingsLoad(){
     lightingCorneringFog=(ext&0x20u)!=0u;
     lightingFrontFogFollowStrobe=(ext&0x40u)!=0u;
     lightingFrontFogManual=(ext&0x80u)!=0u;
+    lightingHornPulse=((ext&0x200u)!=0u)?((ext&0x100u)!=0u):true;
   }
 }
-static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow=false,bool frontFogManual=false){
+static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow=false,bool frontFogManual=false,bool hornPulse=true){
   doubleFlashCount=lightingDoubleFlashSanitizePure(doubleFlashCount);
   if(!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
   Preferences p;bool saved=false;
-  const uint32_t value=0x80000000u|(stalklessGesture?0x01u:0u)|(uint32_t(doubleFlashCount)<<1)|(lowBeamFollow?0x10u:0u)|(corneringFog?0x20u:0u)|(frontFogFollow?0x40u:0u)|(frontFogManual?0x80u:0u);
+  const uint32_t value=0x80000000u|(stalklessGesture?0x01u:0u)|(uint32_t(doubleFlashCount)<<1)|(lowBeamFollow?0x10u:0u)|(corneringFog?0x20u:0u)|(frontFogFollow?0x40u:0u)|(frontFogManual?0x80u:0u)|(hornPulse?0x100u:0u)|0x200u;
   if(p.begin("features",false)){
     saved=p.putUInt("lighting_ext",value)==sizeof(uint32_t)&&p.getUInt("lighting_ext",0)==value;
     p.end();
@@ -114,12 +118,17 @@ static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCou
     portENTER_CRITICAL(&lightingSettingsMux);
     if(!stalklessGesture&&doubleFlashCount==0u){lightingExtGestureResetPure(lightingState.ext);lightingState.ext.releaseNeeded=true;}
     if(!corneringFog&&lightingCorneringFog&&!frontFogManual){lightingCorneringResetPure(lightingState.cornering);}
+    if(!hornPulse&&lightingHornPulse){
+      if(lightingState.hornPulse.active||lightingState.vcleftMux0Sent)lightingState.hornPulse.releaseNeeded=true;
+      lightingState.hornPulse.active=false;lightingState.hornPulse.level=false;lightingState.hornPulse.pressStartMs=0u;
+    }
     lightingStalklessGesture=stalklessGesture;
     lightingDoubleFlashCount=doubleFlashCount;
     lightingLowBeamFollowStrobe=lowBeamFollow;
     lightingCorneringFog=corneringFog;
     lightingFrontFogFollowStrobe=frontFogFollow;
     lightingFrontFogManual=frontFogManual;
+    lightingHornPulse=hornPulse;
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
   xSemaphoreGive(canTxBarrierMutex);return saved;
@@ -274,8 +283,17 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
       if(P4_LIGHTING_BODY_TX_SUPPORTED()){
         bool hornMux0=false;
         const bool hornPressed=lightingVcleftHornPressedPure(data,dlc,hornMux0);
-        if(hornMux0){
+        const bool vcMux0Echo=hornMux0&&s.vcleftMux0EchoPending&&lightingAgeOkPure(ms,s.vcleftMux0.sentMs,25u)&&
+            memcmp(data,s.vcleftMux0.last,8)==0;
+        if(vcMux0Echo){
+          s.vcleftMux0EchoPending=false;
+        }else if(hornMux0){
+          s.vcleftMux0.valid=true;s.vcleftMux0.ms=ms;s.vcleftMux0.dlc=8;memcpy(s.vcleftMux0.data,data,8);
           lightingHornFlashObservePure(s.horn,lightingHornFlash,hornPressed,true,ms);
+          lightingHornPulseObservePure(s.hornPulse,lightingHornPulse,hornPressed,true,ms);
+          if(s.hornPulse.active&&hornPressed){
+            s.vcleftMux0FollowPending=true;
+          }
         }
         bool hbMux1=false;
         const bool hbPressedRaw=lightingVcleftHighBeamBtnPure(data,dlc,hbMux1);
@@ -402,6 +420,8 @@ static void lightingService(){
   CanFrame bodyOut={};bodyOut.bus=P4_BODY;bool sendBody=false;
   CanFrame vcleftOut={};vcleftOut.bus=P4_BODY;bool sendVcleft=false;
   bool vcleftNextSent=false,vcleftNextPull=false;
+  CanFrame vcleftMux0Out={};vcleftMux0Out.bus=P4_BODY;bool sendVcleftMux0=false;
+  bool vcleftMux0NextSent=false,vcleftMux0NextLevel=false,vcleftMux0RelStep=false;
   CanFrame fogOut={};fogOut.bus=P4_BODY;bool sendFog=false;
   uint8_t stalkCounter=0,bodyCounter=0;
   bool requested=false,wantRearFogOn=false,isBurstEdge=false,horn3e9Next=false,fogHoldOffStep=false;
@@ -413,8 +433,10 @@ static void lightingService(){
   if(!transport){
     s.run={};s.train={};s.dynamic={};s.dynSent=false;s.horn3e9Sent=false;
     s.extBody3e9Sent=false;s.extStalk249Sent=false;s.vcleft3c2Sent=false;s.lastVcleftPullSent=false;
+    s.vcleftMux0Sent=false;s.lastVcleftMux0Level=false;s.vcleftMux0FollowPending=false;s.vcleftMux0EchoPending=false;
     lightingHs2ResetPure(s.hs2);s.strobeReleaseNeeded=false;
     lightingHornFlashResetPure(s.horn);
+    lightingHornPulseResetPure(s.hornPulse);
     lightingExtGestureResetPure(s.ext);
     lightingCorneringResetPure(s.cornering);s.corneringFollowPending=false;s.corneringAsserted=false;
     s.frontFogStrobeAsserted=false;s.frontFogStrobeSent=false;
@@ -568,6 +590,27 @@ static void lightingService(){
         }
         vcleftNextSent=vcActive;vcleftNextPull=vcWantOn;s.lastVcleftAttempt=now;
       }
+    }
+
+    // B3) 0x3C2 VCLEFT_switchStatus MUX0 脉冲喇叭注入（长按 2 秒触发，松开立即关闭）
+    const bool hornPulseLevel=lightingHornPulseStepPure(s.hornPulse,lightingHornPulse,now);
+    const bool hornPulseActive=s.hornPulse.active;
+    const bool hornPulseRelease=(!hornPulseActive&&(s.hornPulse.releaseNeeded||s.vcleftMux0Sent));
+    if(s.vcleftMux0.valid&&lightingAgeOkPure(now,s.vcleftMux0.ms,1500u)&&(hornPulseActive||hornPulseRelease)){
+      const bool wantHornOn=hornPulseActive?hornPulseLevel:false;
+      const bool mux0Flipped=(hornPulseActive&&(wantHornOn!=s.lastVcleftMux0Level||!s.vcleftMux0Sent));
+      const bool mux0Follow=(hornPulseActive&&s.vcleftMux0FollowPending);
+      if(mux0Flipped||mux0Follow||hornPulseRelease||uint32_t(now-s.lastVcleftMux0Attempt)>=20u){
+        sendVcleftMux0=true;vcleftMux0Out.can_id=LIGHTING_ID_VCLEFT_SWITCH;vcleftMux0Out.can_dlc=8;
+        memcpy(vcleftMux0Out.data,s.vcleftMux0.data,8);
+        vcleftMux0Out.data[0]=wantHornOn
+          ?(uint8_t)(vcleftMux0Out.data[0]|LIGHTING_3C2_HORN_MASK)
+          :(uint8_t)(vcleftMux0Out.data[0]&~LIGHTING_3C2_HORN_MASK);
+        vcleftMux0NextSent=hornPulseActive;vcleftMux0NextLevel=wantHornOn;vcleftMux0RelStep=hornPulseRelease;
+        s.vcleftMux0FollowPending=false;s.lastVcleftMux0Attempt=now;
+      }
+    }else if(!hornPulseActive){
+      s.vcleftMux0FollowPending=false;
     }
 
     // C) 0x273 前后雾灯融合随动通路（后雾灯领航 + 倒车后雾灯 + 转向辅助前雾灯）
@@ -725,6 +768,18 @@ static void lightingService(){
       lightingTxOk++;
       s.vcleftMux1.sent=true;s.vcleftMux1.sentMs=now;memcpy(s.vcleftMux1.last,vcleftOut.data,8);
       s.vcleft3c2Sent=vcleftNextSent;s.lastVcleftPullSent=vcleftNextPull;
+    }else lightingTxFail++;
+    portEXIT_CRITICAL(&lightingSettingsMux);
+  }
+  if(sendVcleftMux0){
+    const esp_err_t result=p4CanSendFrame(&vcleftMux0Out);
+    portENTER_CRITICAL(&lightingSettingsMux);
+    if(result==ESP_OK){
+      lightingTxOk++;
+      s.vcleftMux0.sent=true;s.vcleftMux0.sentMs=now;memcpy(s.vcleftMux0.last,vcleftMux0Out.data,8);
+      s.vcleftMux0EchoPending=true;
+      s.vcleftMux0Sent=vcleftMux0NextSent;s.lastVcleftMux0Level=vcleftMux0NextLevel;
+      if(vcleftMux0RelStep)s.hornPulse.releaseNeeded=false;
     }else lightingTxFail++;
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
