@@ -7213,7 +7213,7 @@ static void httpDriveExtraStats() {
   const bool battFresh = batt.hvValid && (uint32_t)(now - batt.lastHvMs) <= 1500u;
 
   portENTER_CRITICAL(&nagCtxMux);
-  const bool speedValid = nagCtx.vehicleSpeedValid && (uint32_t)(now - nagCtx.lastVehicleSpeedMs) <= 500u;
+  const bool speedValid = nagCtx.vehicleSpeedValid && (uint32_t)(now - nagCtx.lastVehicleSpeedMs) <= 1500u;
   const int32_t speedX100 = speedValid ? nagPartySpeedKphX100Pure(nagCtx.vehicleSpeedRaw) : 0;
   portEXIT_CRITICAL(&nagCtxMux);
 
@@ -7264,8 +7264,10 @@ static void httpDriveExtraStats() {
   jw.u32("dragState", drag.state);
   jw.u32("dragElapsedMs", drag.elapsedMs);
   jw.u32("dragLast0To60Ms", drag.last0To60Ms);
+  jw.u32("dragBest0To60Ms", drag.best0To60Ms);
   jw.u32("dragLast0To100Ms", drag.last0To100Ms);
   jw.u32("dragBest0To100Ms", drag.best0To100Ms);
+  jw.i32("dragPeakSpeedKphX100", drag.lastPeakSpeedKphX100);
   jw.i32("dragRunPeakKwX10", drag.runPeakPowerKwX10);
   jw.i32("dragSessionPeakKwX10", drag.sessionPeakPowerKwX10);
   jw.i32("dragPeakRearKwX10", drag.peakRearKwX10);

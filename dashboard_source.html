@@ -4177,7 +4177,7 @@ $('lightingAp').onchange=()=>updateLighting('apForcedHighBeam');$('lightingStrob
       if($('deDragState'))$('deDragState').textContent=stNames[s.dragState]||'—';
       if($('deSpeedElapsed'))$('deSpeedElapsed').textContent=(s.speedValid?(s.speedKphX100/100).toFixed(1)+' km/h':'—')+' / '+fmtSec(s.dragElapsedMs);
       if($('deDragTimes'))$('deDragTimes').textContent=fmtSec(s.dragLast0To60Ms)+' / '+fmtSec(s.dragLast0To100Ms);
-      if($('deBest100'))$('deBest100').textContent=fmtSec(s.dragBest0To100Ms);
+      if($('deBest100'))$('deBest100').textContent='0-60 '+fmtSec(s.dragBest0To60Ms)+' · 0-100 '+fmtSec(s.dragBest0To100Ms);
       if($('deTotalPower'))$('deTotalPower').textContent=fmtKw(s.totalPowerKwX10)+' / 峰值 '+fmtKw(s.dragSessionPeakKwX10);
       if($('deMotorPowers'))$('deMotorPowers').textContent=fmtKw(s.rearPowerKwX10)+' / '+fmtKw(s.frontPowerKwX10)+' / '+fmtKw(s.battPowerKwX10);
       if($('dePedalPct'))$('dePedalPct').textContent=(s.accelPedalPct||0)+'%';

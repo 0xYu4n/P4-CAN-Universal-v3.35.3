@@ -143,12 +143,15 @@ static constexpr uint32_t DRIVE_DRAG_MAX_RUN_MS       = 30000u;
 
 struct DriveDragTimerPure {
   uint8_t state;
+  bool runHit60;
   uint32_t stoppedSinceMs;
   uint32_t startMs;
   uint32_t elapsedMs;
   uint32_t last0To60Ms;
+  uint32_t best0To60Ms;
   uint32_t last0To100Ms;
   uint32_t best0To100Ms;
+  int32_t lastPeakSpeedKphX100;
   int16_t runPeakPowerKwX10;
   int16_t sessionPeakPowerKwX10;
   int16_t peakRearKwX10;
@@ -184,7 +187,6 @@ static inline void driveDragTimerStepPure(DriveDragTimerPure &s,
       if (s.stoppedSinceMs == 0u) s.stoppedSinceMs = stamp;
       if ((uint32_t)(stamp - s.stoppedSinceMs) >= DRIVE_DRAG_READY_HOLD_MS) {
         s.state = DRIVE_DRAG_READY;
-        s.elapsedMs = 0u;
       }
     } else {
       s.stoppedSinceMs = 0u;
@@ -194,10 +196,12 @@ static inline void driveDragTimerStepPure(DriveDragTimerPure &s,
 
   if (s.state == DRIVE_DRAG_READY) {
     if (speedKphX100 >= DRIVE_DRAG_LAUNCH_KPH_X100) {
+      // 起步时不清空上一次已完成的 last0To60Ms / last0To100Ms，避免轻挪车就把成绩抹掉
       s.state = DRIVE_DRAG_RUNNING;
+      s.runHit60 = false;
       s.startMs = stamp;
       s.elapsedMs = 0u;
-      s.last0To60Ms = 0u;
+      s.lastPeakSpeedKphX100 = speedKphX100;
       s.runPeakPowerKwX10 = (totalKwX10 > 0) ? totalKwX10 : 0;
     }
     return;
@@ -206,9 +210,14 @@ static inline void driveDragTimerStepPure(DriveDragTimerPure &s,
   if (s.state == DRIVE_DRAG_RUNNING) {
     const uint32_t dt = (uint32_t)(stamp - s.startMs);
     s.elapsedMs = dt;
+    if (speedKphX100 > s.lastPeakSpeedKphX100) s.lastPeakSpeedKphX100 = speedKphX100;
     if (totalKwX10 > s.runPeakPowerKwX10) s.runPeakPowerKwX10 = totalKwX10;
-    if (s.last0To60Ms == 0u && speedKphX100 >= DRIVE_DRAG_60_KPH_X100) {
+    if (!s.runHit60 && speedKphX100 >= DRIVE_DRAG_60_KPH_X100) {
+      s.runHit60 = true;
       s.last0To60Ms = dt;
+      if (s.best0To60Ms == 0u || dt < s.best0To60Ms) {
+        s.best0To60Ms = dt;
+      }
     }
     if (speedKphX100 >= DRIVE_DRAG_100_KPH_X100) {
       s.last0To100Ms = dt;
@@ -220,7 +229,8 @@ static inline void driveDragTimerStepPure(DriveDragTimerPure &s,
       return;
     }
     if (dt >= DRIVE_DRAG_MAX_RUN_MS || speedKphX100 <= DRIVE_DRAG_STOP_KPH_X100) {
-      s.state = DRIVE_DRAG_IDLE;
+      // 如果本次已破 60 km/h 但没到 100 km/h 就减速停下，仍标记为 FINISHED 保留结果
+      s.state = s.runHit60 ? DRIVE_DRAG_FINISHED : DRIVE_DRAG_IDLE;
       s.stoppedSinceMs = (speedKphX100 <= DRIVE_DRAG_STOP_KPH_X100) ? stamp : 0u;
     }
   }

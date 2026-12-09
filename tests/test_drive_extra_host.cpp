@@ -118,8 +118,16 @@ int main() {
   assert(drag.last0To60Ms == 2400u);
   driveDragTimerStepPure(drag, true, 10100, 3500, 5850u); // 4.35s 破 100
   assert(drag.state == DRIVE_DRAG_FINISHED);
+  assert(drag.last0To60Ms == 2400u && drag.best0To60Ms == 2400u);
   assert(drag.last0To100Ms == 4350u && drag.best0To100Ms == 4350u);
   assert(drag.runPeakPowerKwX10 == 3500);
+  // 再次停稳并轻微起步（未破 60）时，上一次的 0-60 / 0-100 成绩必须保留不消失
+  driveDragTimerStepPure(drag, true, 0, 0, 7000u);
+  driveDragTimerStepPure(drag, true, 0, 0, 7400u);
+  assert(drag.state == DRIVE_DRAG_READY);
+  driveDragTimerStepPure(drag, true, 200, 500, 7600u);
+  assert(drag.state == DRIVE_DRAG_RUNNING);
+  assert(drag.last0To60Ms == 2400u && drag.last0To100Ms == 4350u);
 
   // ── 5. 测试倒车自动双闪（0x3E9 d0 bits 3..2 == 0x04，且不破坏 d0 bits 1..0）──
   lightingState = {};

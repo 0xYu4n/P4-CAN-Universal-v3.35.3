@@ -163,7 +163,7 @@ static inline void driveExtraObserve(uint8_t bus, uint16_t id, uint8_t dlc,
 static inline void driveExtraStepDragFromTelemetry(uint32_t nowMs) {
   portENTER_CRITICAL(&nagCtxMux);
   const bool speedValid = nagCtx.vehicleSpeedValid &&
-                          (uint32_t)(nowMs - nagCtx.lastVehicleSpeedMs) <= 500u;
+                          (uint32_t)(nowMs - nagCtx.lastVehicleSpeedMs) <= 1500u;
   const int32_t speedX100 = speedValid ? nagPartySpeedKphX100Pure(nagCtx.vehicleSpeedRaw) : 0;
   portEXIT_CRITICAL(&nagCtxMux);
 
