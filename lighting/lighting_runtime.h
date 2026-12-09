@@ -619,20 +619,20 @@ static void lightingService(){
       }
     }
 
-    // B3) 0x3C2 VCLEFT_switchStatus MUX0 脉冲喇叭注入（长按 2 秒触发，松开立即关闭）
+    // B3) 0x273 UI_vehicleControl Byte 7 Bit 5 脉冲喇叭注入（长按 2 秒松手开启，再按取消）
     const bool hornPulseLevel=lightingHornPulseStepPure(s.hornPulse,lightingHornPulse,now);
     const bool hornPulseActive=s.hornPulse.active;
     const bool hornPulseRelease=(!hornPulseActive&&(s.hornPulse.releaseNeeded||s.vcleftMux0Sent));
-    if(s.vcleftMux0.valid&&lightingAgeOkPure(now,s.vcleftMux0.ms,1500u)&&(hornPulseActive||hornPulseRelease)){
+    if(s.vcCtrl.valid&&(hornPulseActive||hornPulseRelease)){
       const bool wantHornOn=hornPulseActive?hornPulseLevel:false;
-      const bool mux0Flipped=(hornPulseActive&&(wantHornOn!=s.lastVcleftMux0Level||!s.vcleftMux0Sent));
-      const bool mux0Follow=(hornPulseActive&&s.vcleftMux0FollowPending);
-      if(mux0Flipped||mux0Follow||hornPulseRelease||uint32_t(now-s.lastVcleftMux0Attempt)>=20u){
-        sendVcleftMux0=true;vcleftMux0Out.can_id=LIGHTING_ID_VCLEFT_SWITCH;vcleftMux0Out.can_dlc=8;
-        memcpy(vcleftMux0Out.data,s.vcleftMux0.data,8);
-        vcleftMux0Out.data[0]=wantHornOn
-          ?(uint8_t)(vcleftMux0Out.data[0]|LIGHTING_3C2_HORN_MASK)
-          :(uint8_t)(vcleftMux0Out.data[0]&~LIGHTING_3C2_HORN_MASK);
+      const bool hornFlipped=(hornPulseActive&&(wantHornOn!=s.lastVcleftMux0Level||!s.vcleftMux0Sent));
+      if(hornFlipped||hornPulseRelease||uint32_t(now-s.lastVcleftMux0Attempt)>=25u){
+        sendVcleftMux0=true;vcleftMux0Out.can_id=LIGHTING_ID_VEHICLE_CONTROL;
+        vcleftMux0Out.can_dlc=8;
+        memcpy(vcleftMux0Out.data,s.vcCtrl.data,8);
+        vcleftMux0Out.data[LIGHTING_273_D7]=wantHornOn
+          ?(uint8_t)(vcleftMux0Out.data[LIGHTING_273_D7]|LIGHTING_273_HORN_MASK)
+          :(uint8_t)(vcleftMux0Out.data[LIGHTING_273_D7]&~LIGHTING_273_HORN_MASK);
         vcleftMux0NextSent=hornPulseActive;vcleftMux0NextLevel=wantHornOn;vcleftMux0RelStep=hornPulseRelease;
         s.vcleftMux0FollowPending=false;s.lastVcleftMux0Attempt=now;
       }
@@ -803,8 +803,7 @@ static void lightingService(){
     portENTER_CRITICAL(&lightingSettingsMux);
     if(result==ESP_OK){
       lightingTxOk++;
-      s.vcleftMux0.sent=true;s.vcleftMux0.sentMs=now;memcpy(s.vcleftMux0.last,vcleftMux0Out.data,8);
-      s.vcleftMux0EchoPending=true;
+      s.vcCtrl.sent=true;s.vcCtrl.sentMs=now;memcpy(s.vcCtrl.last,vcleftMux0Out.data,8);
       s.vcleftMux0Sent=vcleftMux0NextSent;s.lastVcleftMux0Level=vcleftMux0NextLevel;
       if(vcleftMux0RelStep)s.hornPulse.releaseNeeded=false;
     }else lightingTxFail++;

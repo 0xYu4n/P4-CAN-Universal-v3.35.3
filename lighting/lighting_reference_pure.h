@@ -721,6 +721,8 @@ static constexpr uint8_t LIGHTING_273_D2 = 2u;
 // so the burst now edits byte2 only and passes byte0 through untouched.
 static constexpr uint8_t LIGHTING_273_D0 = 0u;
 static constexpr uint8_t LIGHTING_273_FRONT_FOG_MASK = 0x08u; // d0 bit3 UI_frontFogSwitch
+static constexpr uint8_t LIGHTING_273_D7 = 7u;
+static constexpr uint8_t LIGHTING_273_HORN_MASK = 0x20u; // d7 bit5 (Bit 61) UI_vehicleControl horn
 
 // 0x339 VCSEC_authentication: byte5 bit7 is the service-mode request.
 // TODO(verify): the task document described a constructed frame (d5 = 0x80 and
@@ -1874,20 +1876,25 @@ static inline bool lightingHornFlashStepPure(LightingHornFlashPure &s, bool enab
 }
 
 // ---------------------------------------------------------------------------
-// 长按 2 秒脉冲喇叭（脉冲鸣笛）：按住方向盘喇叭 >= 2000 ms 后进入高频脉冲，
-// 松开喇叭立即停止并发送释放帧。
+// 长按 2 秒脉冲喇叭（0x273 Byte 7 Bit 5 实车通道）：
+//   长按方向盘喇叭 >= 2000 ms 后松手，模块接管 0x273 自动发出高频脉冲鸣笛
+//   （70 ms 响 / 110 ms 停），再轻按一下喇叭或满 10 秒安全上限即刻停止。
 // ---------------------------------------------------------------------------
 
-static constexpr uint32_t LIGHTING_HORN_PULSE_HOLD_MS = 2000u;
-static constexpr uint32_t LIGHTING_HORN_PULSE_HALF_MS = 80u;
+static constexpr uint32_t LIGHTING_HORN_PULSE_HOLD_MS    = 2000u;
+static constexpr uint32_t LIGHTING_HORN_PULSE_ON_MS      = 70u;
+static constexpr uint32_t LIGHTING_HORN_PULSE_OFF_MS     = 110u;
+static constexpr uint32_t LIGHTING_HORN_PULSE_MAX_RUN_MS = 10000u;
 
 struct LightingHornPulsePure {
   bool prevPressed;
   bool pressed;
+  bool armedForRelease;
   bool active;
   bool level;
   bool releaseNeeded;
   uint32_t pressStartMs;
+  uint32_t activeStartMs;
   uint32_t lastEdgeMs;
   uint32_t lastMux0Ms;
 };
@@ -1905,19 +1912,37 @@ static inline void lightingHornPulseObservePure(LightingHornPulsePure &s, bool e
   if (!enabled) {
     if (s.active) s.releaseNeeded = true;
     s.active = false;
+    s.armedForRelease = false;
     s.level = false;
     s.pressStartMs = 0u;
+    s.activeStartMs = 0u;
     s.pressed = false;
     s.prevPressed = pressedNow;
     return;
   }
   if (pressedNow && !s.prevPressed) {
-    s.pressStartMs = stamp;
-  } else if (!pressedNow && s.prevPressed) {
+    // 若当前正在自动脉冲鸣笛，再轻按一下喇叭立即取消
     if (s.active) {
       s.active = false;
+      s.armedForRelease = false;
       s.level = false;
+      s.activeStartMs = 0u;
+      s.pressStartMs = 0u;
       s.releaseNeeded = true;
+    } else {
+      s.pressStartMs = stamp;
+      s.armedForRelease = false;
+    }
+  } else if (!pressedNow && s.prevPressed) {
+    // 松手瞬间：如果已按满 2 秒，立刻进入 0x273 脉冲鸣笛
+    if (!s.active && (s.armedForRelease ||
+        (s.pressStartMs != 0u && (uint32_t)(stamp - s.pressStartMs) >= LIGHTING_HORN_PULSE_HOLD_MS))) {
+      s.active = true;
+      s.armedForRelease = false;
+      s.level = true;
+      s.activeStartMs = stamp;
+      s.lastEdgeMs = stamp;
+      s.releaseNeeded = false;
     }
     s.pressStartMs = 0u;
   }
@@ -1930,13 +1955,18 @@ static inline bool lightingHornPulseStepPure(LightingHornPulsePure &s, bool enab
   const uint32_t stamp = nowMs != 0u ? nowMs : 1u;
   if (s.pressed && s.lastMux0Ms != 0u &&
       (uint32_t)(stamp - s.lastMux0Ms) >= LIGHTING_HORN_STALE_MS) {
+    const bool shouldStart = s.armedForRelease ||
+        (s.pressStartMs != 0u && (uint32_t)(stamp - s.pressStartMs) >= LIGHTING_HORN_PULSE_HOLD_MS);
     s.pressed = false;
     s.prevPressed = false;
     s.pressStartMs = 0u;
-    if (s.active) {
-      s.active = false;
-      s.level = false;
-      s.releaseNeeded = true;
+    if (enabled && !s.active && shouldStart) {
+      s.active = true;
+      s.armedForRelease = false;
+      s.level = true;
+      s.activeStartMs = stamp;
+      s.lastEdgeMs = stamp;
+      s.releaseNeeded = false;
     }
   }
   if (!enabled) {
@@ -1945,27 +1975,28 @@ static inline bool lightingHornPulseStepPure(LightingHornPulsePure &s, bool enab
       s.level = false;
       s.releaseNeeded = true;
     }
+    s.armedForRelease = false;
     s.pressStartMs = 0u;
+    s.activeStartMs = 0u;
     return false;
   }
   if (!s.active) {
     if (s.pressed && s.pressStartMs != 0u &&
         (uint32_t)(stamp - s.pressStartMs) >= LIGHTING_HORN_PULSE_HOLD_MS) {
-      // 刚持续鸣笛满 2 秒，首拍先断开 80 ms 以立即产生明显的脉冲节奏。
-      s.active = true;
-      s.level = false;
-      s.lastEdgeMs = stamp;
-      s.releaseNeeded = false;
+      s.armedForRelease = true;
     }
     return false;
   }
-  if (!s.pressed) {
+  if (s.activeStartMs != 0u &&
+      (uint32_t)(stamp - s.activeStartMs) >= LIGHTING_HORN_PULSE_MAX_RUN_MS) {
     s.active = false;
     s.level = false;
+    s.activeStartMs = 0u;
     s.releaseNeeded = true;
     return false;
   }
-  if ((uint32_t)(stamp - s.lastEdgeMs) >= LIGHTING_HORN_PULSE_HALF_MS) {
+  const uint32_t holdMs = s.level ? LIGHTING_HORN_PULSE_ON_MS : LIGHTING_HORN_PULSE_OFF_MS;
+  if ((uint32_t)(stamp - s.lastEdgeMs) >= holdMs) {
     s.lastEdgeMs = stamp;
     s.level = !s.level;
   }

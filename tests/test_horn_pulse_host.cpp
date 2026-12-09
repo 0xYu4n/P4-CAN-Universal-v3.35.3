@@ -88,67 +88,67 @@ bool httpBoolArg(const char *k, bool &out) {
 }
 #include "lighting/lighting_web.h"
 
+static void sendStock273() {
+  uint8_t d[8] = {0x81, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  lightingObserve(P4_BODY, LIGHTING_ID_VEHICLE_CONTROL, 8, d, 3, now);
+}
+
 static void sendStockHorn(bool pressed) {
   uint8_t d[8] = {static_cast<uint8_t>(pressed ? 0x04u : 0x00u), 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
   lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_SWITCH, 8, d, 3, now);
 }
 
 int main() {
-  // 1. 默认开启脉冲喇叭；按住不足 2 秒（1999ms）不应触发注入
   lightingState = {};
   sent.clear();
   assert(lightingHornPulse == true);
   now = 1000;
+  sendStock273();
   sendStockHorn(true);
   lightingService();
   assert(!lightingState.hornPulse.active && sent.empty());
 
-  for (int i = 1; i <= 19; ++i) {
+  // 按住满 2000ms 时只 arm，尚未松手不抢发 0x273
+  for (int i = 1; i <= 20; ++i) {
     now = 1000u + static_cast<uint32_t>(i * 100);
     sendStockHorn(true);
     lightingService();
-    assert(!lightingState.hornPulse.active && sent.empty());
   }
+  assert(lightingState.hornPulse.armedForRelease && !lightingState.hornPulse.active);
 
-  // 2. 达到 2000ms 时立即进入脉冲模式，第一拍为 OFF（bit2=0）打断长鸣
-  now = 3000;
-  sendStockHorn(true);
-  lightingService();
-  assert(lightingState.hornPulse.active);
-  assert(!sent.empty());
-  assert(sent.back().can_id == LIGHTING_ID_VCLEFT_SWITCH);
-  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0u);
-
-  // 回显自身发出的 OFF 帧不应误判为松手
-  auto echoFrame = sent.back();
-  now = 3010;
-  lightingObserve(P4_BODY, echoFrame.can_id, echoFrame.can_dlc, echoFrame.data, 3, now);
-  assert(lightingState.hornPulse.active && lightingState.hornPulse.pressed);
-
-  // 3. 80ms 后翻转为 ON（bit2=1）
-  now = 3080;
-  lightingService();
-  assert(lightingState.hornPulse.active);
-  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == LIGHTING_3C2_HORN_MASK);
-
-  // 4. 再过 80ms 翻转为 OFF（bit2=0）
-  now = 3160;
-  lightingService();
-  assert(lightingState.hornPulse.active);
-  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0u);
-
-  // 5. 松开喇叭后立即关闭并发送释放帧（bit2=0），之后不再注入
-  now = 3200;
+  // 松手瞬间立刻激活 0x273 脉冲鸣笛，首拍 ON (d7 bit5 = 0x20)
+  now = 3050;
   sendStockHorn(false);
   lightingService();
-  assert(!lightingState.hornPulse.active);
-  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0u);
-  const size_t afterRelease = sent.size();
-  now = 3250;
-  lightingService();
-  assert(sent.size() == afterRelease);
+  assert(lightingState.hornPulse.active);
+  assert(!sent.empty() && sent.back().can_id == LIGHTING_ID_VEHICLE_CONTROL);
+  assert((sent.back().data[LIGHTING_273_D7] & LIGHTING_273_HORN_MASK) == LIGHTING_273_HORN_MASK);
 
-  // 6. Web API 与 NVS 持久化测试
+  // 70ms 后翻转为 OFF (d7 bit5 = 0x00)
+  now = 3120;
+  lightingService();
+  assert(lightingState.hornPulse.active);
+  assert((sent.back().data[LIGHTING_273_D7] & LIGHTING_273_HORN_MASK) == 0x00u);
+
+  // 再过 110ms 翻转为 ON (d7 bit5 = 0x20)
+  now = 3230;
+  lightingService();
+  assert(lightingState.hornPulse.active);
+  assert((sent.back().data[LIGHTING_273_D7] & LIGHTING_273_HORN_MASK) == LIGHTING_273_HORN_MASK);
+
+  // 再轻按一下喇叭立即取消并发送释放帧 (d7 bit5 = 0x00)
+  now = 3260;
+  sendStockHorn(true);
+  lightingService();
+  assert(!lightingState.hornPulse.active);
+  assert((sent.back().data[LIGHTING_273_D7] & LIGHTING_273_HORN_MASK) == 0x00u);
+  const size_t afterCancel = sent.size();
+  now = 3350;
+  sendStockHorn(false);
+  lightingService();
+  assert(sent.size() == afterCancel);
+
+  // Web API 与 NVS 持久化测试
   server.args = {{"hornPulse", "0"}};
   httpLightingUpdate();
   assert(server.status == 200 && lightingHornPulse == false);
