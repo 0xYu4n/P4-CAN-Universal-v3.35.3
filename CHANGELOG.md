@@ -1,3 +1,8 @@
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.17，未发布）
+
+- 移植 t2can-universal-unlock PR #47 的 0x249 回环判定（`lighting/lighting_reference_pure.h`、`lighting/lighting_runtime.h`、`lighting/lighting_web.h`、`tests/test_lighting_runtime.cpp`）：原实现把最近 6 帧、699ms 内逐字节相同的 0x249 全判为我方回环，而爆闪帧只是车端待机模板的副本（仅 PULL 位、计数器、校验和不同），车端 10–20Hz 的待机帧经常正好同字节被丢掉 —— 模板超过 300ms 不再刷新后爆闪自行停发，`prevPull` 卡在 PULL 又让下一次拉拨杆不成上升沿，表现为「爆闪闪几下就断」「三连拉偶发不灵」。改为按 SCCM 计数器分类：车端计数器只会走 last+1/+2，我方爆闪族（爆闪、释放、扩展手势、喇叭闪灯）发送时避开车端后续 3 个计数值，落在这两个值上的待机帧直接判为车端；我方最后一帧为待机帧时，同字节待机帧不再按回环丢弃；计数器基线只跟随「非我方回环」的帧，首帧建立与车端跳计数自愈都靠这一条。PULL/PUSH 通路与 AP 远光补推的连续计数器串保持不变。
+- `/api/lighting/stats` 新增 `sccmCounter`、`sccmValid`、`lastStalkSentIdle`、`stalkAccepted`、`stalkEchoDropped`、`strobeStaleSkips`，用于实车区分「我们没发」和「帧被自己过滤掉」。
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.16）
 
 - 驾驶员监控（DMS 抑制）新增可配置延迟启动（`r79_dms_composition_pure.h`、`vehicle_logic.h`、`can_runtime.h`、`p4can_core_state.h`、`web_api.h`、`dashboard_source.html`）：进入 AP 后延迟 0–30 秒（整数秒，网页可设，默认 0 不延迟）才开始注入，每次重新进入 AP 重新计时；退出 AP 与 bus-off 恢复时计时清零；驻车/召唤期间不注入。参数写入 NVS（`dmsDelaySec`），页面实时显示剩余延迟。

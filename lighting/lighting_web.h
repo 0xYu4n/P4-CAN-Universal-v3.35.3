@@ -21,6 +21,12 @@ static void httpLightingStats(){
   const bool rearFogTemplateReady=lightingState.vcCtrl.valid;
   const bool highBeamTemplateReady=lightingState.stalk.valid&&lightingAgeOkPure(now,lightingState.stalk.ms,1000u);
   const bool bodyTemplateReady=lightingState.body.valid&&lightingAgeOkPure(now,lightingState.body.ms,3000u);
+  // 0x249 回环分类的诊断量：现场据此判断「爆闪停」是我们没发还是帧被自己过滤了。
+  const uint8_t sccmCnt=lightingState.stalkSccmCounter;
+  const bool sccmValid=lightingState.stalkSccmCounterValid,lastSentIdle=lightingState.lastStalkSentIdle;
+  const uint32_t stalkAccepted=lightingState.stalkAccepted;
+  const uint32_t echoDropped=lightingState.stalkEchoDropped;
+  const uint32_t staleSkips=lightingState.stalkStaleSkips;
   const bool stalklessGesture=lightingStalklessGesture;
   const uint8_t doubleFlashCount=lightingDoubleFlashCount;
   const bool lowBeamFollow=lightingLowBeamFollowStrobe;
@@ -47,6 +53,10 @@ static void httpLightingStats(){
   jw.boolean("rearFogTemplateReady",rearFogTemplateReady);
   jw.boolean("highBeamTemplateReady",highBeamTemplateReady);
   jw.boolean("bodyTemplateReady",bodyTemplateReady);
+  jw.u32("sccmCounter",sccmCnt);jw.boolean("sccmValid",sccmValid);
+  jw.boolean("lastStalkSentIdle",lastSentIdle);
+  jw.u32("stalkAccepted",stalkAccepted);jw.u32("stalkEchoDropped",echoDropped);
+  jw.u32("strobeStaleSkips",staleSkips);
   jw.boolean("stalklessGesture",stalklessGesture);
   jw.u32("doubleFlashCount",doubleFlashCount);
   jw.boolean("lowBeamFollow",lowBeamFollow);

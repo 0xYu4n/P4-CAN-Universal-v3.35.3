@@ -1100,6 +1100,59 @@ static inline uint8_t lightingStalkDirPure(const uint8_t data[8]) {
 }
 
 // ---------------------------------------------------------------------------
+// SCCM 计数器分类：把「我方回环」与「车端真实帧」分开
+// ---------------------------------------------------------------------------
+// 0x249 d1 的低 4 位是 SCCM 的滚动计数器，车端每帧 +1。我们的注入帧是车端模板
+// 的副本，只改 PULL 位、计数器与校验和 —— 于是「按字节全等判回环」必然误伤：
+// 车端真实待机帧的计数器经常正好落在我们最近几帧的取值上，被当成回环丢掉。
+// 丢掉之后模板不再刷新（>300 ms 后爆闪停发）、prevPull 卡在 PULL（下一次拉
+// 拨杆不成上升沿，手势少计一次），这就是「爆闪自己停」与「三连拉偶发不灵」。
+//
+// 判据（借自 t2can-universal-unlock PR #47）：
+//   · 车端计数器只会走到 last+1 / last+2；
+//   · 我方发送永远避开车端后续 3 个值；
+//   因此落在 +1/+2 上的帧一定是车端帧，其余才走字节全等兜底。
+// 假设车端计数器每帧 +1；若不是，退回到原来的字节比对，不会比现在更差。
+static constexpr uint8_t LIGHTING_249_COUNTER_MASK = 0x0Fu;
+static constexpr uint8_t LIGHTING_249_SCCM_SKIP = 3u;  // 我方避开车端后续 3 个计数
+
+static inline uint8_t lighting249CounterPure(const uint8_t data[8]) {
+  return (uint8_t)(data[1] & LIGHTING_249_COUNTER_MASK);
+}
+
+static inline bool lighting249IsCarCounterPure(uint8_t counter, bool sccmValid,
+                                               uint8_t sccmCounter) {
+  if (!sccmValid) return false;
+  return counter == (uint8_t)((sccmCounter + 1u) & LIGHTING_249_COUNTER_MASK) ||
+         counter == (uint8_t)((sccmCounter + 2u) & LIGHTING_249_COUNTER_MASK);
+}
+
+// 我方下一帧的计数器：从候选值开始，跳过车端后续 LIGHTING_249_SCCM_SKIP 个值。
+// 车端读两路交错计数器是容忍的（我们 70 ms、它 10~20 Hz），跳过这几位不会
+// 让它把我们的帧读成「拨杆连续动作」。
+static inline uint8_t lighting249TxCounterPure(uint8_t candidate, bool sccmValid,
+                                               uint8_t sccmCounter) {
+  if (!sccmValid) return (uint8_t)(candidate & LIGHTING_249_COUNTER_MASK);
+  for (uint8_t k = 0; k < 16u; ++k) {
+    const uint8_t c = (uint8_t)((candidate + k) & LIGHTING_249_COUNTER_MASK);
+    bool reserved = false;
+    for (uint8_t d = 1; d <= LIGHTING_249_SCCM_SKIP; ++d) {
+      if (c == (uint8_t)((sccmCounter + d) & LIGHTING_249_COUNTER_MASK)) {
+        reserved = true;
+        break;
+      }
+    }
+    if (!reserved) return c;
+  }
+  return (uint8_t)(candidate & LIGHTING_249_COUNTER_MASK);
+}
+
+// 不带任何指令的待机帧：我方发出的待机帧与车端的逐字节同形，无法也无需区分。
+static inline bool lighting249CarriesNoCommandPure(const uint8_t data[8]) {
+  return lightingStalkDirPure(data) == LIGHTING_249_HIGH_BEAM_IDLE;
+}
+
+// ---------------------------------------------------------------------------
 // AP forced high beam: the stalk is the switch, the panel is the permission
 // ---------------------------------------------------------------------------
 //

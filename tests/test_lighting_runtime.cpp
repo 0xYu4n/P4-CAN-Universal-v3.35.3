@@ -24,6 +24,20 @@ std::vector<CanFrame> sent;bool txSuccess=true;
 int p4CanSendFrame(const CanFrame*f){assert(held);sent.push_back(*f);return txSuccess?0:-1;}
 std::map<std::string,uint32_t> nvsStore;bool writeOk=true;
 struct Preferences{bool begin(const char*,bool){return true;}uint32_t getUInt(const char*k,uint32_t d){auto it=nvsStore.find(k);return it==nvsStore.end()?d:it->second;}size_t putUInt(const char*k,uint32_t v){if(!writeOk)return 0;nvsStore[k]=v;return 4;}void end(){}};
+// 桩：lighting_runtime.h 依赖挡位枚举与车身快照（本测试不覆盖这两条通路）。
+enum{TESLA_GEAR_INVALID=0,TESLA_GEAR_P=1,TESLA_GEAR_R=2,TESLA_GEAR_N=3,TESLA_GEAR_D=4,TESLA_GEAR_SNA=7};
+struct FeifanBodySnapshot{
+  bool valid102=false,valid103=false,valid2E1=false,valid25D=false,valid3F5=false,valid129=false;
+  uint32_t last102Ms=0,last103Ms=0,last2E1Ms=0,last25DMs=0,last3F5Ms=0,last129Ms=0;
+  bool flOpen=false,frOpen=false,rlOpen=false,rrOpen=false;
+  bool frunkOpen=false,trunkOpen=false,chargePortOpen=false;
+  bool mirrorsFolded=false;
+  uint8_t mirrorFoldRaw=0;
+  bool lowBeamOn=false,highBeamOn=false,frontFogOn=false,hazardOn=false;
+  bool turnLeftOn=false,turnRightOn=false;
+  int16_t steeringDeciDeg=0;
+};
+static FeifanBodySnapshot feifanBodySnapshot(){return FeifanBodySnapshot{};}
 #include "runtime_gate_pure.h"
 #include "lighting/lighting_runtime.h"
 struct String:std::string{using std::string::string;String(std::string s):std::string(s){}int toInt()const{return std::stoi(*this);}};
@@ -131,6 +145,50 @@ int main(){
  server.args={{"hsStepMs","junk"}};httpLightingUpdate();assert(server.status==400);
  server.args={{"hsStepMs","600"}};httpLightingUpdate();assert(server.status==200&&lightingHsStepMs==600);
  assert(lightingHsStepSave(400));
+ // ── PR #47 回归（amen.17）───────────────────────────────────────────
+ // 10 Hz SCCM 自由计数器 + 70 ms 爆闪：车端待机帧的计数器会落在我们最近发出
+ // 的几帧上，旧实现按字节全等把它们当回环丢掉 → 模板过期、爆闪断流、
+ // prevPull 卡在 PULL。新实现按计数器分类，车端帧一帧都不能丢。
+ {
+  reset();activeTurnSignalVariant=1;lightingSettingsSaveAll(false,0,true,0,false,false);body();
+  uint8_t carCnt=3;
+  auto sccm=[&](uint8_t dir){
+   uint8_t d[4]={0,0xb0,0,0x31};
+   d[1]=(uint8_t)((dir<<4)|carCnt);
+   d[0]=leftStalkChecksumPure(d,carCnt);
+   lightingObserve(0,0x249,4,d,3,now);
+   carCnt=(uint8_t)((carCnt+1u)&15u);
+  };
+  // 三连拉 arm（每次拉之间有回位帧，计数器连续）。
+  for(int i=0;i<3;i++){sccm(0);now+=100;fresh();sccm(1);now+=100;fresh();}
+  assert(lightingState.hs2.armed);
+  const uint32_t acceptedBefore=lightingState.stalkAccepted;
+  const uint32_t droppedBefore=lightingState.stalkEchoDropped;
+  const size_t sentBefore=sent.size();
+  // 3 秒车端 10 Hz 待机流；爆闪应保持 armed 并持续翻转，不自行停。
+  for(int step=0;step<300;step++){
+   now+=10;fresh();
+   if(step%10==9)sccm(0);
+   lightingService();
+  }
+  int strobeFrames=0;
+  for(size_t i=sentBefore;i<sent.size();i++)
+   if(sent[i].can_id==0x249u&&sent[i].bus==0u)strobeFrames++;
+  assert(lightingState.hs2.armed);
+  assert(strobeFrames>=20);
+  assert(lightingState.stalkEchoDropped==droppedBefore);
+  assert(lightingState.stalkAccepted-acceptedBefore>=28);
+  assert(lightingState.stalkSccmCounterValid&&lightingState.stalkSccmCounter==((carCnt+15)&15));
+  // 单拉停火，随后立刻三连拉重新 arm（旧实现在这里会漏掉上升沿）。
+  sccm(1);now+=100;fresh();lightingService();
+  assert(!lightingState.hs2.armed);
+  now+=100;fresh();lightingService();
+  sccm(0);now+=100;fresh();sccm(1);now+=100;fresh();
+  sccm(0);now+=100;fresh();sccm(1);now+=100;fresh();
+  sccm(0);now+=100;fresh();sccm(1);
+  assert(lightingState.hs2.armed);
+  lightingHs2DisarmPure(lightingState.hs2);
+ }
  // Persistent settings, failed saves and strict API validation.
  assert(lightingSettingsSave(true,2));lightingPermission=false;lightingBrakeMode=0;lightingSettingsLoad();assert(lightingPermission&&lightingBrakeMode==2);
  writeOk=false;assert(!lightingSettingsSave(false,0)&&lightingPermission&&lightingBrakeMode==2);writeOk=true;

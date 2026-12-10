@@ -33,3 +33,7 @@ _zh_all.js
 build_chk.log
 build_final.log
 build_variants_zh/
+
+# 本地编译/校验产物目录（不进库）
+build_amen16/
+build_amen17/
