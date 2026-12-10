@@ -1,4 +1,10 @@
-# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.17，未发布）
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.18）
+
+- 手动换挡后暂时屏蔽自动换挡（`automatic_shift/gear_hint_v12_live_pure.h`、`gear_shift_pure.h`、`gear_shift_runtime.h`、`gear_shift_web.h`）：挡位变化连续 3 个 tick（约 30 ms）确认后，若 3 秒内没有我们发出、且目标挡一致（D=4 / R=2）的换挡指令，就判定为司机手动换挡，此后最长 20 秒、最短 5 秒内不再接管；满足「已过 5 秒 + 刹车连续松开 ≥1 秒」可提前恢复。抑制期间清空并持续复位 prearm / 雷达转向 / 刹车转向三个跟踪器，解除后必须重新建立参考角。进 P 不抑制（P 里踩刹车出 P 本来就是司机主动动作）。拒绝原因新增 `MANUAL_SHIFT`，`/api/smartshift/stats` 新增 `manualShiftHold`、`manualShiftRemainMs`、`manualShiftCount`。
+- D↔R 反向换挡加「先回中央」前置条件并抬高默认阈值（同文件）：刹车期间挡位为 R 或 D 时，必须先观测到方向盘回到中央 ±5° 以内（`kDrSteeringCenterDeci`）才允许用相对转向触发反向换挡，否则报 `STEERING_REARM_REQUIRED`——「扶着已经打死的方向倒车」不再被当成新的反向请求；`driveReverseConfirmDeg` 默认 30° → 45°，机内仍是旧默认 30° 的配置在首次加载时自动迁移到 45°（配置字节 25 加迁移标记，页面上显式保存过一次后不再改动）。
+- 固件版本号带上 fork 标识：`FW_VERSION` 改为 `v3.35.3-amen.18`，`/api/feifan/status` 的 `fw`、`/api/system/stats` 的 `fwVersion`、USB 日志 `@HELLO` 都能直接看出是哪一家的固件。
+
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.17）
 
 - 移植 t2can-universal-unlock PR #47 的 0x249 回环判定（`lighting/lighting_reference_pure.h`、`lighting/lighting_runtime.h`、`lighting/lighting_web.h`、`tests/test_lighting_runtime.cpp`）：原实现把最近 6 帧、699ms 内逐字节相同的 0x249 全判为我方回环，而爆闪帧只是车端待机模板的副本（仅 PULL 位、计数器、校验和不同），车端 10–20Hz 的待机帧经常正好同字节被丢掉 —— 模板超过 300ms 不再刷新后爆闪自行停发，`prevPull` 卡在 PULL 又让下一次拉拨杆不成上升沿，表现为「爆闪闪几下就断」「三连拉偶发不灵」。改为按 SCCM 计数器分类：车端计数器只会走 last+1/+2，我方爆闪族（爆闪、释放、扩展手势、喇叭闪灯）发送时避开车端后续 3 个计数值，落在这两个值上的待机帧直接判为车端；我方最后一帧为待机帧时，同字节待机帧不再按回环丢弃；计数器基线只跟随「非我方回环」的帧，首帧建立与车端跳计数自愈都靠这一条。PULL/PUSH 通路与 AP 远光补推的连续计数器串保持不变。
 - `/api/lighting/stats` 新增 `sccmCounter`、`sccmValid`、`lastStalkSentIdle`、`stalkAccepted`、`stalkEchoDropped`、`strobeStaleSkips`，用于实车区分「我们没发」和「帧被自己过滤掉」。

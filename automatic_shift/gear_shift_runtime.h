@@ -30,6 +30,35 @@ static uint32_t gearShiftLastPrearmMs = 0;
 static uint32_t gearShiftCreepBrakeStartMs = 0;
 static gearhintv12live::Inputs gearShiftLastInputs;
 
+// 手动换挡抑制。挡位不是由我们发出的换挡指令产生的，就认为司机是自己换的挡，
+// 在一段窗口内不再接管。典型场景：司机手动挂 R，踩着刹车微调方向，旧逻辑会把
+// R 当成「刹车 + 相对转向 → D」的输入，一脚油门就是反向窜车。
+static constexpr uint32_t kManualShiftHoldMs = 20000;         // 最长抑制
+static constexpr uint32_t kManualShiftMinHoldMs = 5000;       // 最短抑制
+static constexpr uint32_t kManualShiftBrakeReleaseMs = 1000;  // 松刹车后需连续松开这么久
+static constexpr uint32_t kManualShiftCommandWindowMs = 3000;// 我方指令的认领窗口
+static uint32_t gearShiftManualHoldUntilMs = 0;
+static uint32_t gearShiftManualArmedMs = 0;
+static uint32_t gearShiftManualCount = 0;
+static uint32_t gearShiftManualBrakeReleaseMs = 0;
+static int gearShiftGearSeen = -1;
+static int gearShiftGearPending = -1;
+static uint8_t gearShiftGearPendingTicks = 0;
+static gearshift::Target gearShiftLastTarget = gearshift::Target::None;
+
+static inline bool gearShiftTargetMatchesGear(gearshift::Target target, int gear) {
+  if (target == gearshift::Target::Drive) return gear == 4;
+  if (target == gearshift::Target::Reverse) return gear == 2;
+  return false;
+}
+static inline bool gearShiftManualHoldActive(uint32_t now) {
+  return gearShiftManualHoldUntilMs != 0 &&
+      static_cast<int32_t>(gearShiftManualHoldUntilMs - now) > 0;
+}
+static inline uint32_t gearShiftManualRemainMs(uint32_t now) {
+  return gearShiftManualHoldActive(now) ? (gearShiftManualHoldUntilMs - now) : 0u;
+}
+
 // P-gear physical brake-light sync. The CAN shift request must not fire on the
 // pedal micro-switch edge alone: hydraulics (and the body-controller brake lamp)
 // lag the switch by tens of ms, and firing early makes the request fail.
@@ -66,6 +95,10 @@ static inline void gearShiftConfigLoad() {
       length == 22 || length == 26 || length == 28) &&
       prefs.getBytes("autoShiftCfg", bytes, sizeof(bytes)) == length;
   gearShiftConfigReadOk = opened && (!present || (read && gearShiftDeserializeConfig(bytes, length, loaded)));
+  // amen.18 迁移：旧固件没写过标记位（bytes[25]==0）且值仍是旧默认 30°，直接抬到 45°；
+  // 用户之后在页面上显式保存过一次，标记位变 1，就不再动他的选择。
+  if (read && length == 26u && bytes[25] == 0u && loaded.driveReverseConfirmDeg == 30u)
+    loaded.driveReverseConfirmDeg = 45u;
   prefs.end();
   if (!gearShiftConfigReadOk) loaded.enabled = false;
   portENTER_CRITICAL(&gearShiftMux);
@@ -388,6 +421,69 @@ static inline void gearShiftServiceTick() {
       }
     }
   }
+  // ---- 手动换挡识别 ----
+  // 挡位跳变要连续 3 个 tick 才算数（约 30 ms），避免总线抖动误判。
+  const int gearNow = liveInputs.gear;
+  if (gearNow >= 1 && gearNow <= 4) {
+    if (gearNow != gearShiftGearSeen) {
+      if (gearNow == gearShiftGearPending) {
+        if (gearShiftGearPendingTicks < 3u) ++gearShiftGearPendingTicks;
+      } else {
+        gearShiftGearPending = gearNow;
+        gearShiftGearPendingTicks = 1u;
+      }
+      if (gearShiftGearPendingTicks >= 3u) {
+        const int previous = gearShiftGearSeen;
+        gearShiftGearSeen = gearNow;
+        gearShiftGearPending = -1;
+        gearShiftGearPendingTicks = 0;
+        // 进 P 不抑制：P 里踩刹车出 P 本来就是司机的主动动作。
+        if (previous >= 1 && gearNow != 1) {
+          const bool fromOurCommand = gearShiftLastTxMs != 0 &&
+              static_cast<uint32_t>(now - gearShiftLastTxMs) <= kManualShiftCommandWindowMs &&
+              gearShiftTargetMatchesGear(gearShiftLastTarget, gearNow);
+          if (!fromOurCommand) {
+            ++gearShiftManualCount;
+            gearShiftManualArmedMs = now ? now : 1u;
+            gearShiftManualHoldUntilMs = gearShiftManualArmedMs + kManualShiftHoldMs;
+            gearShiftManualBrakeReleaseMs = 0;
+            gearShiftPrearmTracker.reset();
+            gearShiftBrakeSteeringTracker.reset();
+            gearShiftRadarSteeringTracker.reset();
+            gearShiftLastPrearm = {};
+            prearm = {};
+          }
+        }
+      }
+    } else {
+      gearShiftGearPending = -1;
+      gearShiftGearPendingTicks = 0;
+    }
+  }
+  if (gearShiftManualHoldActive(now)) {
+    // 提前解除条件：已过最短窗口 + 刹车连续松开 1 s（说明这次操作结束了）。
+    if (brakePressed) {
+      gearShiftManualBrakeReleaseMs = 0;
+    } else if (gearShiftManualBrakeReleaseMs == 0) {
+      gearShiftManualBrakeReleaseMs = now ? now : 1u;
+    }
+    const uint32_t heldMs = static_cast<uint32_t>(now - gearShiftManualArmedMs);
+    if (heldMs >= kManualShiftMinHoldMs && gearShiftManualBrakeReleaseMs != 0 &&
+        static_cast<uint32_t>(now - gearShiftManualBrakeReleaseMs) >= kManualShiftBrakeReleaseMs) {
+      gearShiftManualHoldUntilMs = 0;
+      gearShiftManualBrakeReleaseMs = 0;
+    }
+  }
+  const bool manualHold = gearShiftManualHoldActive(now);
+  if (manualHold) {
+    // 抑制期间不出候选，并且每 tick 清一次基线：解除后必须重新建立参考角。
+    decision = {};
+    prearm = {};
+    prearm.reason = gearhintv12live::Reason::ManualShift;
+    gearShiftBrakeSteeringTracker.reset();
+    gearShiftRadarSteeringTracker.reset();
+    gearShiftPrearmTracker.reset();
+  }
   action = gearShiftEngine.service(now, profileAvailable, safety, cfg,
                                    decision, templates);
   gearShiftLastPrearm = prearm;
@@ -395,6 +491,7 @@ static inline void gearShiftServiceTick() {
   engineState = gearShiftEngine.state;
   gearShiftLastDeny = action.reason;
   if(prearm.speedCut) gearShiftLastDeny = gearshift::Deny::HardSpeedCut;
+  else if(manualHold) gearShiftLastDeny = gearshift::Deny::ManualShift;
   gearShiftLastSafety = safety;
   gearShiftLastDecision = decision;
   if (gearShiftServiceCount != UINT32_MAX) ++gearShiftServiceCount;
@@ -405,6 +502,7 @@ static inline void gearShiftServiceTick() {
     frame.can_id = action.canId;
     frame.can_dlc = action.dlc;
     memcpy(frame.data, action.data, sizeof(frame.data));
+    gearShiftLastTarget = action.target;
     const esp_err_t result = p4CanSendFrame(&frame);
     gearShiftLastTxResult = static_cast<int32_t>(result);
     gearShiftLastTxMs = now;

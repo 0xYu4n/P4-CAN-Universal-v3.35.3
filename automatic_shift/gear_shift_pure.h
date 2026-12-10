@@ -48,7 +48,7 @@ struct Config {
   uint8_t speedBus = 2;               // physical bus: BODY=0, CHASSIS=1, PARTY=2
   uint16_t cooldownMs = 200;
   uint16_t parkConfirmDeg = 15;
-  uint16_t driveReverseConfirmDeg = 30;
+  uint16_t driveReverseConfirmDeg = 45;   // amen.18: 30 -> 45，倒车时一把方向就跳 D 的门槛太高
   uint16_t obstacleConfirmDeg = 30;
   uint16_t obstacleThresholdCm = 60;
   Protocol protocol = Protocol::Auto;
@@ -94,7 +94,7 @@ inline void serializeConfig(const Config &c, uint8_t out[26]) {
   out[22] = c.parkRearDeltaCm & 0xFF;
   out[23] = c.parkRearDeltaCm >> 8;
   out[24] = static_cast<uint8_t>(c.stoppingMode);
-  out[25] = 0;
+  out[25] = 1;   // 1 = 已经按 amen.18 的新默认迁移过（30 度 -> 45 度）
 }
 inline bool deserializeConfig(const uint8_t *in, size_t length, Config &c) {
   if (!in || (length != 16 && length != 18 && length != 20 && length != 22 && length != 26 && length != 28)) return false;
@@ -109,7 +109,7 @@ inline bool deserializeConfig(const uint8_t *in, size_t length, Config &c) {
   if (length == 20 && (in[18] != 0 || in[19] != 0)) return false;
   if (length >= 20 && in[17] > 1) return false;
   if (length == 22 && (in[19] > 1 || in[20] != 0 || in[21] != 0)) return false;
-  if (length == 26 && (in[19] > 1 || in[24] > 1 || in[25] != 0)) return false;
+  if (length == 26 && (in[19] > 1 || in[24] > 1 || in[25] > 1)) return false;
   if (length == 28 && (in[19] > 1 || in[27] != 0)) return false;
   Config next;
   next.enabled = (in[0] == 2 || in[0] == 3 || in[0] == 4) && in[1] != 0;
@@ -284,14 +284,14 @@ enum class Deny : uint8_t {
   BrakeReleased, GearInvalid, AcceleratorPressed, SpeedInvalid, Moving,
   DoorNotClosed, BuckleOff, TemplateMissing, TemplateStale, TemplateAmbiguous,
   EncoderInvalid, TxFailed, WaitConfirm, ConfirmTimeout, ConfirmedSameGear, Cooldown,
-  BrakeActionUsed, BrakeNotArmed, HardSpeedCut, StateFailed
+  BrakeActionUsed, BrakeNotArmed, HardSpeedCut, StateFailed, ManualShift
 };
 inline const char *denyName(Deny d) {
   static const char *const names[] = {
     "DISABLED","READY","PROFILE_UNAVAILABLE","NO_CANDIDATE","TARGET_NONE","BRAKE_INVALID",
     "BRAKE_RELEASED","GEAR_INVALID","ACCELERATOR_PRESSED","SPEED_INVALID","MOVING",
     "DOOR_NOT_CLOSED","BUCKLE_OFF","TEMPLATE_MISSING","TEMPLATE_STALE","TEMPLATE_AMBIGUOUS",
-    "ENCODER_INVALID","TX_FAILED","WAIT_CONFIRM","CONFIRM_TIMEOUT","CONFIRMED_SAME_GEAR","COOLDOWN","BRAKE_ACTION_USED","BRAKE_NOT_ARMED","HARD_SPEED_CUT","STATE_FAILED"};
+    "ENCODER_INVALID","TX_FAILED","WAIT_CONFIRM","CONFIRM_TIMEOUT","CONFIRMED_SAME_GEAR","COOLDOWN","BRAKE_ACTION_USED","BRAKE_NOT_ARMED","HARD_SPEED_CUT","STATE_FAILED","MANUAL_SHIFT"};
   return names[static_cast<unsigned>(d)];
 }
 struct Action {

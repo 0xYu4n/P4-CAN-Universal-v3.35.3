@@ -39,6 +39,8 @@ static String gearShiftStatusToJson() {
   int32_t txResult;
   uint32_t now, txMs, serviceCount;
   bool readOk, writeOk;
+  bool manualHold;
+  uint32_t manualRemain, manualCount;
   portENTER_CRITICAL(&gearHintDisplayMux);
   portENTER_CRITICAL(&gearShiftMux);
   cfg=gearShiftConfig; engine=gearShiftEngine.state;
@@ -49,6 +51,9 @@ static String gearShiftStatusToJson() {
   serviceCount=gearShiftServiceCount; readOk=gearShiftConfigReadOk;
   writeOk=gearShiftConfigWriteOk;
   now=static_cast<uint32_t>(millis());
+  manualHold=gearShiftManualHoldActive(now);
+  manualRemain=gearShiftManualRemainMs(now);
+  manualCount=gearShiftManualCount;
   portEXIT_CRITICAL(&gearShiftMux);
   portEXIT_CRITICAL(&gearHintDisplayMux);
 
@@ -73,6 +78,8 @@ static String gearShiftStatusToJson() {
   j.boolean("configReadOk",readOk); j.boolean("configWriteOk",writeOk);
   j.i32("lastTxResult",txResult); j.u32("lastTxMs",txMs);
   if(txMs) j.u32("lastTxAgeMs",now-txMs); else j.raw("lastTxAgeMs","null");
+  j.boolean("manualShiftHold",manualHold); j.u32("manualShiftRemainMs",manualRemain);
+  j.u32("manualShiftCount",manualCount);
   j.beginObject("config");
   j.boolean("requireSeatbelt",cfg.requireSeatbelt); j.boolean("requireSteering",cfg.requireSteering); j.boolean("steeringFallback",cfg.steeringFallback); j.boolean("parkSteeringFallback",cfg.parkSteeringFallback);
   j.u32("maxSpeedKph",cfg.maxSpeedKph); j.u32("hardCutSpeedKph",cfg.hardCutSpeedKph); j.u32("speedBus",cfg.speedBus);

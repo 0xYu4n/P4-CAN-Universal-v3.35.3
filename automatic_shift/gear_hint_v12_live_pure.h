@@ -54,7 +54,7 @@ enum class Reason : uint8_t {
   GearInvalid, BrakeInvalid, BrakeReleased, AcceleratorInvalid, AcceleratorPressed,
   SpeedInvalid, Moving, ZeroDwell, DoorNotClosed, BuckleInvalid,
   BuckleOff, ProbeUnavailable, ProbeBlocked, ProbeUnknown,
-  WaitPair, WaitStable, CandidateReady, EqualDistance, NoObject, ObstacleBeyondThreshold, SteeringInvalid, WaitWheel, SteeringRearmRequired, BrakeActionUsed, SteeringCalibrationRequired, Cooldown, HardSpeedCut, PrearmBrakeHeld, RadarWaitBrake, RadarCandidateLost, ConfigInvalid
+  WaitPair, WaitStable, CandidateReady, EqualDistance, NoObject, ObstacleBeyondThreshold, SteeringInvalid, WaitWheel, SteeringRearmRequired, BrakeActionUsed, SteeringCalibrationRequired, Cooldown, HardSpeedCut, PrearmBrakeHeld, RadarWaitBrake, RadarCandidateLost, ConfigInvalid, ManualShift
 };
 inline const char *reasonName(Reason r) {
   static const char *const n[] = {"RECEIVER_UNAVAILABLE","INPUT_MISSING","INPUT_STALE","INPUT_LENGTH",
@@ -63,7 +63,7 @@ inline const char *reasonName(Reason r) {
     "DOOR_NOT_CLOSED","BUCKLE_INVALID","BUCKLE_OFF",
     "PROBE_UNAVAILABLE","PROBE_BLOCKED","PROBE_UNKNOWN","WAIT_DISTINCT_SENSOR_UPDATE",
     "WAIT_STABLE_DISTANCE","DISTANCE_RULE_CANDIDATE",
-    "EQUAL_FRONT_REAR_DISTANCE","NO_OBJECT_DETECTED","OBSTACLE_BEYOND_DISTANCE_THRESHOLD","STEERING_INVALID","WAIT_STEERING_CONFIRMATION","CANDIDATE_COOLDOWN","STEERING_REARM_REQUIRED","BRAKE_ACTION_USED","STEERING_CALIBRATION_REQUIRED","HARD_SPEED_CUT","PREARM_BRAKE_HELD","RADAR_WAIT_BRAKE","RADAR_CANDIDATE_LOST","CONFIG_INVALID"};
+    "EQUAL_FRONT_REAR_DISTANCE","NO_OBJECT_DETECTED","OBSTACLE_BEYOND_DISTANCE_THRESHOLD","STEERING_INVALID","WAIT_STEERING_CONFIRMATION","CANDIDATE_COOLDOWN","STEERING_REARM_REQUIRED","BRAKE_ACTION_USED","STEERING_CALIBRATION_REQUIRED","HARD_SPEED_CUT","PREARM_BRAKE_HELD","RADAR_WAIT_BRAKE","RADAR_CANDIDATE_LOST","CONFIG_INVALID","MANUAL_SHIFT"};
   const unsigned i=static_cast<unsigned>(r); return i<sizeof(n)/sizeof(n[0])?n[i]:"UNKNOWN";
 }
 inline int checksumPosition(uint8_t s) {
@@ -159,6 +159,9 @@ inline bool validSteering(const Inputs &in,uint32_t now);
 inline Proposal propose(const Inputs &in,const Config &config);
 constexpr uint32_t kPrearmStableMs = 100;
 constexpr int kManualSteeringRearmDeci = 50;  // 5 degrees from center
+// D<->R 反向换挡（R 踩刹车打方向 -> D 这类）必须先看见方向盘回到中央 ±5 度，
+// 否则「扶着已经打死的方向倒车」会被当成一次新的反向请求。
+constexpr int kDrSteeringCenterDeci = 50;     // 5 degrees from center
 struct PrearmResult {
   bool ready=false, speedCut=false, sameGearIgnored=false, radarAvailable=false;
   bool radarSteeringRequired=false, radarPriority=false;
@@ -303,6 +306,7 @@ class BrakeSteeringTracker {
     epoch_=0; gear_=-1; baselineValid_=false; used_=false;
     baseline_=0; since_=0; brakeHoldStartMs_=0;
     torqueBaselineCentiNm_=0; torqueHoldStartMs_=0; torqueHoldDir_=0;
+    drCentered_=false;
   }
   PrearmResult update(const Inputs &in,uint32_t now,const Config &c,
                       uint32_t brakeEpoch,bool brakeEdge,bool brakeValid) {
@@ -336,7 +340,7 @@ class BrakeSteeringTracker {
       out.reason=Reason::BrakeReleased; return out;
     }
     if(brakeEdge) {
-      epoch_=brakeEpoch; gear_=in.gear; baselineValid_=false; used_=false;
+      epoch_=brakeEpoch; gear_=in.gear; baselineValid_=false; used_=false; drCentered_=false;
       baseline_=in.wheelAngleDeci; since_=now; brakeHoldStartMs_=now;
       if(in.gear==1&&parkLockout_&&parkEnteredMs_!=0&&uint32_t(now-parkEnteredMs_)>=1500u) parkLockout_=false;
     }
@@ -347,7 +351,7 @@ class BrakeSteeringTracker {
     }
     if(in.gear!=gear_) {
       const bool enteredParkFromDrive=(in.gear==1&&(gear_==2||gear_==4));
-      gear_=in.gear; baselineValid_=false; baseline_=in.wheelAngleDeci; since_=now;
+      gear_=in.gear; baselineValid_=false; baseline_=in.wheelAngleDeci; since_=now; drCentered_=false;
       if(enteredParkFromDrive) {
         // Lock out ParkSteering during the brake press that shifted into P so
         // straightening the steering wheel after parking never re-engages D/R.
@@ -379,6 +383,11 @@ class BrakeSteeringTracker {
         out.reason=Reason::SteeringInvalid; return out;
       }
       if(used_) {out.reason=Reason::BrakeActionUsed; return out;}
+      if((in.gear==2||in.gear==4)&&validSteering(in,now)) {
+        const int centerMag=in.wheelAngleDeci<0?-in.wheelAngleDeci:in.wheelAngleDeci;
+        if(centerMag<=kDrSteeringCenterDeci) drCentered_=true;
+        if(!drCentered_) {out.reason=Reason::SteeringRearmRequired; return out;}
+      }
       if(!baselineValid_) {
         baselineValid_=true; baseline_=in.wheelAngleDeci; since_=now;
         torqueBaselineCentiNm_=in.steeringTorqueCentiNm;
@@ -421,6 +430,14 @@ class BrakeSteeringTracker {
       baselineValid_=false; out.reason=Reason::SteeringInvalid; return out;
     }
     if(used_) {out.reason=Reason::BrakeActionUsed; return out;}
+    if(in.gear==2||in.gear==4) {
+      const int centerMag=in.wheelAngleDeci<0?-in.wheelAngleDeci:in.wheelAngleDeci;
+      if(centerMag<=kDrSteeringCenterDeci) drCentered_=true;
+      if(!drCentered_) {
+        baselineValid_=false;
+        out.reason=Reason::SteeringRearmRequired; return out;
+      }
+    }
     if(!baselineValid_) {
       baselineValid_=true; baseline_=in.wheelAngleDeci; since_=now;
       out.baselineWheelDeci=baseline_; out.wheelDeltaDeci=0;
@@ -463,6 +480,7 @@ class BrakeSteeringTracker {
   int32_t torqueBaselineCentiNm_=0;
   int8_t torqueHoldDir_=0;
   bool baselineValid_=false,used_=false,parkLockout_=false;
+  bool drCentered_=false;   // 本轮刹车里是否见过方向盘回中央（D<->R 反向换挡的前置条件）
 };
 
 // D/R radar steering confirmation. A radar candidate must already be ready on
