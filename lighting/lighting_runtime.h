@@ -51,6 +51,9 @@ struct LightingRuntime {
   LightingCorneringPure cornering={};
   bool extBody3e9Sent=false, extStalk249Sent=false, vcleft3c2Sent=false, lastExtPullSent=false, lastBodyStrobePullSent=false, lastVcleftPullSent=false;
   bool vcleftMux0Sent=false, lastVcleftMux0Level=false, vcleftMux0FollowPending=false, vcleftMux0EchoPending=false;
+  uint32_t hornTest273UntilMs=0, hornTest3c2UntilMs=0;
+  bool hornTest273Rel=false, hornTest3c2Rel=false;
+  uint32_t lastHornTestAttempt=0;
   bool corneringFollowPending=false, corneringAsserted=false;
   bool frontFogStrobeAsserted=false, frontFogStrobeSent=false;
   uint32_t lastBodyAttempt=0, lastStalkAttempt=0, lastVcleftAttempt=0, lastVcleftMux0Attempt=0, strobeConflicts=0;
@@ -218,6 +221,25 @@ static bool lightingTriggerRearFogBurst(){
   }
   portEXIT_CRITICAL(&lightingSettingsMux);
   return true;
+}
+static int lightingTriggerHornTest(bool use3c2){
+  if(!P4_LIGHTING_BODY_TX_SUPPORTED())return -1;
+  const uint32_t now=millis();
+  const uint32_t until=(now+150u)?(now+150u):1u;
+  portENTER_CRITICAL(&lightingSettingsMux);
+  if(use3c2){
+    if(!lightingState.vcleftMux0.valid){portEXIT_CRITICAL(&lightingSettingsMux);return -2;}
+    lightingState.hornTest3c2UntilMs=until;
+    lightingState.hornTest3c2Rel=false;
+    lightingState.lastHornTestAttempt=0u;
+  }else{
+    if(!lightingState.vcCtrl.valid){portEXIT_CRITICAL(&lightingSettingsMux);return -2;}
+    lightingState.hornTest273UntilMs=until;
+    lightingState.hornTest273Rel=false;
+    lightingState.lastHornTestAttempt=0u;
+  }
+  portEXIT_CRITICAL(&lightingSettingsMux);
+  return 0;
 }
 static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *data,uint32_t epoch,uint32_t ms){
   if(!data||dlc>8u||id>0x7ffu||epoch==0u)return;
@@ -429,6 +451,8 @@ static void lightingService(){
   bool vcleftNextSent=false,vcleftNextPull=false;
   CanFrame vcleftMux0Out={};vcleftMux0Out.bus=P4_BODY;bool sendVcleftMux0=false;
   bool vcleftMux0NextSent=false,vcleftMux0NextLevel=false,vcleftMux0RelStep=false;
+  CanFrame hornTestOut={};hornTestOut.bus=P4_BODY;bool sendHornTest=false;
+  bool hornTestIs3c2=false,hornTestRelStep=false;
   CanFrame fogOut={};fogOut.bus=P4_BODY;bool sendFog=false;
   uint8_t stalkCounter=0,bodyCounter=0;
   bool requested=false,autoHazardWant=false,wantRearFogOn=false,isBurstEdge=false,horn3e9Next=false,fogHoldOffStep=false;
@@ -442,6 +466,7 @@ static void lightingService(){
     s.autoHazardSent=false;s.autoHazardActive=false;s.revHazardHoldUntilMs=0u;s.hardBrakeHazardUntilMs=0u;
     s.extBody3e9Sent=false;s.extStalk249Sent=false;s.vcleft3c2Sent=false;s.lastVcleftPullSent=false;
     s.vcleftMux0Sent=false;s.lastVcleftMux0Level=false;s.vcleftMux0FollowPending=false;s.vcleftMux0EchoPending=false;
+    s.hornTest273UntilMs=0u;s.hornTest3c2UntilMs=0u;s.hornTest273Rel=false;s.hornTest3c2Rel=false;
     lightingHs2ResetPure(s.hs2);s.strobeReleaseNeeded=false;
     lightingHornFlashResetPure(s.horn);
     lightingHornPulseResetPure(s.hornPulse);
@@ -640,6 +665,37 @@ static void lightingService(){
       s.vcleftMux0FollowPending=false;
     }
 
+    // B4) 临时鸣笛测试（150ms 短鸣一声后自动释放：0x273 或 0x3C2 MUX0）
+    if(s.hornTest273UntilMs!=0u&&(int32_t)(now-s.hornTest273UntilMs)>=0){
+      s.hornTest273UntilMs=0u;s.hornTest273Rel=true;
+    }
+    if(s.hornTest3c2UntilMs!=0u&&(int32_t)(now-s.hornTest3c2UntilMs)>=0){
+      s.hornTest3c2UntilMs=0u;s.hornTest3c2Rel=true;
+    }
+    if((s.hornTest273UntilMs!=0u||s.hornTest273Rel)&&s.vcCtrl.valid){
+      const bool onNow=(s.hornTest273UntilMs!=0u);
+      if(!onNow||s.lastHornTestAttempt==0u||uint32_t(now-s.lastHornTestAttempt)>=20u){
+        sendHornTest=true;hornTestIs3c2=false;hornTestRelStep=!onNow;
+        hornTestOut.can_id=LIGHTING_ID_VEHICLE_CONTROL;hornTestOut.can_dlc=8;
+        memcpy(hornTestOut.data,s.vcCtrl.data,8);
+        hornTestOut.data[LIGHTING_273_D7]=onNow
+          ?(uint8_t)(hornTestOut.data[LIGHTING_273_D7]|LIGHTING_273_HORN_MASK)
+          :(uint8_t)(hornTestOut.data[LIGHTING_273_D7]&~LIGHTING_273_HORN_MASK);
+        s.lastHornTestAttempt=now?now:1u;
+      }
+    }else if((s.hornTest3c2UntilMs!=0u||s.hornTest3c2Rel)&&s.vcleftMux0.valid){
+      const bool onNow=(s.hornTest3c2UntilMs!=0u);
+      if(!onNow||s.lastHornTestAttempt==0u||uint32_t(now-s.lastHornTestAttempt)>=20u){
+        sendHornTest=true;hornTestIs3c2=true;hornTestRelStep=!onNow;
+        hornTestOut.can_id=LIGHTING_ID_VCLEFT_SWITCH;hornTestOut.can_dlc=8;
+        memcpy(hornTestOut.data,s.vcleftMux0.data,8);
+        hornTestOut.data[0]=onNow
+          ?(uint8_t)(hornTestOut.data[0]|LIGHTING_3C2_HORN_MASK)
+          :(uint8_t)(hornTestOut.data[0]&~LIGHTING_3C2_HORN_MASK);
+        s.lastHornTestAttempt=now?now:1u;
+      }
+    }
+
     // C) 0x273 前后雾灯融合随动通路（后雾灯领航 + 倒车后雾灯 + 转向辅助前雾灯）
     if(s.vcCtrl.valid){
       const bool revRaw=lightingReverseRearFog&&gearMs!=0u&&lightingAgeOkPure(now,gearMs,1000u)&&gear==TESLA_GEAR_R;
@@ -806,6 +862,22 @@ static void lightingService(){
       s.vcCtrl.sent=true;s.vcCtrl.sentMs=now;memcpy(s.vcCtrl.last,vcleftMux0Out.data,8);
       s.vcleftMux0Sent=vcleftMux0NextSent;s.lastVcleftMux0Level=vcleftMux0NextLevel;
       if(vcleftMux0RelStep)s.hornPulse.releaseNeeded=false;
+    }else lightingTxFail++;
+    portEXIT_CRITICAL(&lightingSettingsMux);
+  }
+  if(sendHornTest){
+    const esp_err_t result=p4CanSendFrame(&hornTestOut);
+    portENTER_CRITICAL(&lightingSettingsMux);
+    if(result==ESP_OK){
+      lightingTxOk++;
+      if(hornTestIs3c2){
+        s.vcleftMux0.sent=true;s.vcleftMux0.sentMs=now;memcpy(s.vcleftMux0.last,hornTestOut.data,8);
+        s.vcleftMux0EchoPending=true;
+        if(hornTestRelStep)s.hornTest3c2Rel=false;
+      }else{
+        s.vcCtrl.sent=true;s.vcCtrl.sentMs=now;memcpy(s.vcCtrl.last,hornTestOut.data,8);
+        if(hornTestRelStep)s.hornTest273Rel=false;
+      }
     }else lightingTxFail++;
     portEXIT_CRITICAL(&lightingSettingsMux);
   }

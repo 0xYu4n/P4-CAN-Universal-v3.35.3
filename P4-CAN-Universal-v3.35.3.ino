@@ -111,12 +111,10 @@ void setup() {
   canDiagInit(diagnosticBootId);
   bootTime = millis();
   Serial.begin(115200);
-  delay(300);
-  if (!p4NetworkPrepare())
-    Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
+  // 极速冷启动：移除开机空等 delay(300)+delay(100)，并将 Wi-Fi/BLE 协处理器
+  // 初始化延后到 CAN 驱动和 0x331 免重启任务就绪之后，抢赢车机唤醒读配置窗口。
   canUsbLoadMode();
   setCanTxAdministrativeHold(false);
-  delay(100); // Boot settle retained for behavior compatibility; CAN startup is not held here
 
   rtcBootCount++;
 #if P4CAN_SERIAL_DIAGNOSTICS
@@ -210,6 +208,8 @@ void setup() {
     P4CAN_SERIAL_PRINTF("PROFILE SETUP MODE profile=%u nvsError=%s migrationNotice=%s\n",
                   (unsigned)activeVehicleProfile, vehicleProfileNvsError ? "YES" : "NO",
                   vehicleProfileMigrationNotice ? "YES" : "NO");
+    if (!p4NetworkPrepare())
+      Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
     wifiApBootStart();
     BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
     if (retWeb != pdPASS) {
@@ -283,6 +283,8 @@ void setup() {
   // remains available to repair wiring; never install CAN/start its tasks or BLE.
   if (!p4CanGpioValid) {
     Serial.printf("[P4-CAN] %s; WiFi/dashboard recovery only\n", p4CanGpioLastError);
+    if (!p4NetworkPrepare())
+      Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
     wifiApBootStart();
     const BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
     if (retWeb != pdPASS) restartP4CanSafely();
@@ -311,7 +313,7 @@ void setup() {
   bootCaptureMarkOnce(&bootCapCanInitDoneMs);
   if (!recoveryStartCanTasks()) restartP4CanSafely();
   if(xTaskCreatePinnedToCore(gearShiftTask,"autoShift",12288,nullptr,2,nullptr,0)!=pdPASS)restartP4CanSafely();
-  if(xTaskCreatePinnedToCore(feifanEapNrTask,"eapNr",4096,nullptr,2,nullptr,0)!=pdPASS)restartP4CanSafely();
+  if(xTaskCreatePinnedToCore(feifanEapNrTask,"eapNr",4096,nullptr,3,nullptr,0)!=pdPASS)restartP4CanSafely();
   if(xTaskCreatePinnedToCore(lightingTask,"lighting",6144,nullptr,1,nullptr,0)!=pdPASS)restartP4CanSafely();
   if(xTaskCreatePinnedToCore(seatMemoryTask,"seatMem",4096,nullptr,1,nullptr,0)!=pdPASS)restartP4CanSafely();
   bootCaptureMarkOnce(&bootCapCanTasksStartedMs);
@@ -324,7 +326,9 @@ void setup() {
 
   P4CAN_SERIAL_PRINTF("[BOOT] CAN RX tasks started at %lu ms\n", (unsigned long)(millis() - bootTime));
 
-  // Start Wi-Fi/web after the CAN receive path is live.
+  // Start Wi-Fi/web after the CAN receive path and 0x331 pre-warm task are live.
+  if (!p4NetworkPrepare())
+    Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
   wifiApBootStart();
   BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
   if (retWeb != pdPASS) {

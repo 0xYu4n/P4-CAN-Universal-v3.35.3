@@ -517,8 +517,9 @@ static void feifanEapNrTick() {
   // 要等三路全部 running 才补发，就等于在最需要补发的几十秒里一帧不发。
   // 0x331 只走 CAN B，只要 twaiReady + CAN_TX_FRESH_VH 满足就该动手。
 
-  // 闸门未开时只每 100ms 重试一次，避免 CAN B 主循环把它刷成一串假失败。
-  if (eapNrGateRetryMs && (uint32_t)(now - eapNrGateRetryMs) < 100u) return;
+  // 闸门未开时首帧未发前每 15ms 快速探测抢跑，发出首帧后回退 100ms 节流。
+  const uint32_t gateRetryMs = (eapNrBurst == 0u) ? 15u : 100u;
+  if (eapNrGateRetryMs && (uint32_t)(now - eapNrGateRetryMs) < gateRetryMs) return;
 
   const uint32_t windowMs = eapNrLeaseEnabled ? FEIFAN_EAP_NR_LEASE_WINDOW_MS
                                               : FEIFAN_EAP_NR_WINDOW_MS;
