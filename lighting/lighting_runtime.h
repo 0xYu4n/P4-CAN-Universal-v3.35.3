@@ -27,6 +27,7 @@ struct LightingRuntime {
   LightingHsTriplePullPure hsGesture={};
   LightingHornFlashPure horn={};
   LightingHornPulsePure hornPulse={};
+  LightingMapLightEapPure mapEap={};
   LightingBrakeSignalPure brake[2]={};
   bool brakeSeen[2]={}; uint32_t brakeMs[2]={};
   uint8_t prevPush=0, prevPull=0, beam5=0, beamD4=0, beam6=3;
@@ -78,6 +79,7 @@ static bool lightingFrontFogManual=false;
 static bool lightingHornPulse=true;
 static bool lightingReverseHazard=false;
 static bool lightingHardBrakeHazard=false;
+static bool lightingTempEapActive=false;
 static uint32_t lightingTxOk=0,lightingTxFail=0;
 
 static bool lightingApSnapshot(uint32_t now) {
@@ -222,6 +224,31 @@ static bool lightingTriggerRearFogBurst(){
   portEXIT_CRITICAL(&lightingSettingsMux);
   return true;
 }
+static void lightingApplyTempEapLocked(bool enable, uint32_t now){
+  lightingTempEapActive=enable;
+#ifdef FEIFAN_EAP_NR_NS
+  if(enable){
+    bannedCar=true;
+    tlsscRestoreEnabled=true;
+    eapNrEnabled=true;
+    eapNrArmedMs=now?now:1u;
+    eapNrBurst=0u;
+    eapNrLastReplayMs=0u;
+    eapNrGateRetryMs=0u;
+  }else{
+    tlsscRestoreEnabled=false;
+    bannedCar=false;
+  }
+#endif
+  lightingMapLightEapStartAckPure(lightingState.mapEap,enable,now);
+}
+static bool lightingSetTempEap(bool enable){
+  const uint32_t now=millis();
+  portENTER_CRITICAL(&lightingSettingsMux);
+  lightingApplyTempEapLocked(enable,now);
+  portEXIT_CRITICAL(&lightingSettingsMux);
+  return true;
+}
 static int lightingTriggerHornTest(bool use3c2){
   if(!P4_LIGHTING_BODY_TX_SUPPORTED())return -1;
   const uint32_t now=millis();
@@ -308,6 +335,9 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
       s.cornering.lampMs=ms?ms:1u;
     }
     if(id==0x3f6u&&dlc>=1u){s.beam6=lightingHighBeamLeftStatusPure(data);s.beam6Ms=ms;}
+    if(id==LIGHTING_ID_VCLEFT_LIGHT_STATUS&&dlc>=2u){
+      lightingMapLightEapObservePure(s.mapEap,lightingDecodeFlMapLightPressedPure(data,dlc),ms);
+    }
     if(id==LIGHTING_ID_VCLEFT_SWITCH&&dlc==8u){
       if(P4_LIGHTING_BODY_TX_SUPPORTED()){
         bool hornMux0=false;
@@ -470,6 +500,7 @@ static void lightingService(){
     lightingHs2ResetPure(s.hs2);s.strobeReleaseNeeded=false;
     lightingHornFlashResetPure(s.horn);
     lightingHornPulseResetPure(s.hornPulse);
+    lightingMapLightEapResetPure(s.mapEap);
     lightingExtGestureResetPure(s.ext);
     lightingCorneringResetPure(s.cornering);s.corneringFollowPending=false;s.corneringAsserted=false;
     s.frontFogStrobeAsserted=false;s.frontFogStrobeSent=false;
@@ -511,7 +542,17 @@ static void lightingService(){
     }else if(s.hardBrakeHazardUntilMs!=0u&&(!lightingHardBrakeHazard||(!brake.hard&&(int32_t)(now-s.hardBrakeHazardUntilMs)>=0))){
       s.hardBrakeHazardUntilMs=0u;
     }
-    autoHazardWant=(lightingReverseHazard&&s.revHazardHoldUntilMs!=0u)||(lightingHardBrakeHazard&&s.hardBrakeHazardUntilMs!=0u);
+    // P 挡长按主驾照明灯 3 秒切换本次临时 EAP（不写 NVS）+ 双闪确认脉冲
+    const bool isParkNow=(gearMs!=0u&&lightingAgeOkPure(now,gearMs,1000u)&&gear==1u);
+    if(lightingMapLightEapStepPure(s.mapEap,isParkNow,now)){
+      bool currentlyOn=lightingTempEapActive;
+#ifdef FEIFAN_EAP_NR_NS
+      currentlyOn=currentlyOn||(bannedCar&&tlsscRestoreEnabled);
+#endif
+      lightingApplyTempEapLocked(!currentlyOn,now);
+    }
+    const bool eapAckHazard=lightingMapLightEapAckStepPure(s.mapEap,now);
+    autoHazardWant=(lightingReverseHazard&&s.revHazardHoldUntilMs!=0u)||(lightingHardBrakeHazard&&s.hardBrakeHazardUntilMs!=0u)||eapAckHazard;
     s.autoHazardActive=autoHazardWant;
     bool fresh=false,lit=false,cancel=false;
     lightingBeamReportPure(now,s.beam6Ms,s.beam6,s.beam5Ms,s.beam5,fresh,lit,cancel,s.beamD4,s.beam5Ms!=0u);

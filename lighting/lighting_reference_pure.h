@@ -43,6 +43,9 @@ static constexpr uint16_t LIGHTING_ID_IBST_STATUS = 0x39D;
 // Rear-fog lamp state feedback. Receive-only: the car broadcasts it, the
 // reference firmware only listens to it, and this firmware does the same.
 static constexpr uint16_t LIGHTING_ID_REAR_FOG_LAMP = 0x3E3;      // bus 1, read-only
+static constexpr uint16_t LIGHTING_ID_VCLEFT_LIGHT_STATUS = 0x3E2; // bus 0, Model3CAN.dbc 994
+static constexpr uint8_t  LIGHTING_3E2_FL_MAP_BTN_BYTE = 1u;
+static constexpr uint8_t  LIGHTING_3E2_FL_MAP_BTN_MASK = 0x40u;   // bit14 VCLEFT_FLMapLightSwitchPressed
 // (BODY, 0x3F5) VCFRONT_lighting - read-only. This is the car's own report of
 // what the headlights are doing, which makes it the only feedback this module
 // has: the request it writes (0x3C2 d5 bit7, 0x249 d1 bit4) is a command, and
@@ -2001,6 +2004,99 @@ static inline bool lightingHornPulseStepPure(LightingHornPulsePure &s, bool enab
     s.level = !s.level;
   }
   return s.level;
+}
+
+// ---------------------------------------------------------------------------
+// P 挡长按主驾顶棚照明灯（0x3E2 byte1 bit6）3 秒切换「本次行程临时 EAP」
+//   - 仅在 P 挡生效，行驶中绝不误触；不写 NVS，休眠断电自动恢复关闭
+//   - 切换成功自动通过 0x3E9 双闪反馈：开启闪 2 下，关闭闪 1 下
+// ---------------------------------------------------------------------------
+
+static constexpr uint32_t LIGHTING_EAP_MAP_HOLD_MS   = 3000u;
+static constexpr uint32_t LIGHTING_EAP_BTN_STALE_MS  = 600u;
+static constexpr uint32_t LIGHTING_EAP_ACK_HALF_MS   = 250u;
+
+struct LightingMapLightEapPure {
+  bool prevPressed;
+  bool pressed;
+  bool toggledThisHold;
+  uint32_t pressStartMs;
+  uint32_t lastSeenMs;
+  uint8_t hazardAckEdgesLeft;
+  bool hazardAckLevel;
+  uint32_t lastAckEdgeMs;
+};
+
+static inline void lightingMapLightEapResetPure(LightingMapLightEapPure &s) {
+  s = LightingMapLightEapPure{};
+}
+
+static inline bool lightingDecodeFlMapLightPressedPure(const uint8_t *data, uint8_t dlc) {
+  return data != nullptr && dlc >= 2u &&
+         ((data[LIGHTING_3E2_FL_MAP_BTN_BYTE] & LIGHTING_3E2_FL_MAP_BTN_MASK) != 0u);
+}
+
+static inline void lightingMapLightEapObservePure(LightingMapLightEapPure &s,
+                                                  bool pressedNow,
+                                                  uint32_t nowMs) {
+  const uint32_t stamp = nowMs ? nowMs : 1u;
+  s.lastSeenMs = stamp;
+  if (pressedNow && !s.prevPressed) {
+    s.pressStartMs = stamp;
+    s.toggledThisHold = false;
+  } else if (!pressedNow && s.prevPressed) {
+    s.pressStartMs = 0u;
+    s.toggledThisHold = false;
+  }
+  s.pressed = pressedNow;
+  s.prevPressed = pressedNow;
+}
+
+static inline bool lightingMapLightEapStepPure(LightingMapLightEapPure &s,
+                                               bool isPark,
+                                               uint32_t nowMs) {
+  const uint32_t stamp = nowMs ? nowMs : 1u;
+  if (s.pressed && s.lastSeenMs != 0u &&
+      (uint32_t)(stamp - s.lastSeenMs) >= LIGHTING_EAP_BTN_STALE_MS) {
+    s.pressed = false;
+    s.prevPressed = false;
+    s.pressStartMs = 0u;
+    s.toggledThisHold = false;
+  }
+  if (!isPark || !s.pressed || s.toggledThisHold || s.pressStartMs == 0u) {
+    return false;
+  }
+  if ((uint32_t)(stamp - s.pressStartMs) >= LIGHTING_EAP_MAP_HOLD_MS) {
+    s.toggledThisHold = true;
+    return true;
+  }
+  return false;
+}
+
+static inline void lightingMapLightEapStartAckPure(LightingMapLightEapPure &s,
+                                                   bool enabledNow,
+                                                   uint32_t nowMs) {
+  const uint32_t stamp = nowMs ? nowMs : 1u;
+  // 开启 EAP：双闪闪 2 下（4 边沿：亮-灭-亮-灭）；关闭 EAP：闪 1 下（2 边沿：亮-灭）
+  s.hazardAckEdgesLeft = enabledNow ? 4u : 2u;
+  s.hazardAckLevel = true;
+  s.lastAckEdgeMs = stamp;
+}
+
+static inline bool lightingMapLightEapAckStepPure(LightingMapLightEapPure &s,
+                                                  uint32_t nowMs) {
+  if (s.hazardAckEdgesLeft == 0u) return false;
+  const uint32_t stamp = nowMs ? nowMs : 1u;
+  if ((uint32_t)(stamp - s.lastAckEdgeMs) >= LIGHTING_EAP_ACK_HALF_MS) {
+    s.lastAckEdgeMs = stamp;
+    s.hazardAckEdgesLeft--;
+    if (s.hazardAckEdgesLeft == 0u) {
+      s.hazardAckLevel = false;
+      return false;
+    }
+    s.hazardAckLevel = !s.hazardAckLevel;
+  }
+  return s.hazardAckLevel;
 }
 
 // ---------------------------------------------------------------------------

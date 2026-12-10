@@ -10,6 +10,7 @@
 > - **多挡动能回收调节**：通过 `0x334` 支持 **原厂 / 0%（纯滑行）/ 25% / 50% / 75% / 100%** 多挡回收力度调节（NVS 持久化，AP 期间自动让位给 AP 策略）。
 > - **地板油自动切运动（Kickdown）**：舒适模式下深踩油门超过阈值（75%–90%，默认 85%，80 ms 防抖）自动瞬切运动/狂暴模式，松油门（< 50%）持续 4 秒后自动恢复舒适模式。
 > - **0–100 km/h 零百计时器 + 实时电机功率表**：纯只读被动监听（`0x266` 后电机、`0x2E5` 前电机、`0x132` 高压电池总功率 + 车速），停稳自动待命、起步自动记录 0–60 / 0–100 km/h 与历史最佳及峰值功率，零总线注入风险。
+> - **临时高速 EAP（P 挡长按主驾顶灯 3 秒）**：监听 `0x3E2` 主驾顶棚阅读灯按键（Byte 1 Bit 6），仅在 P 挡长按 3 秒即可切换「本次行程临时 EAP」（不写 NVS，锁车休眠断电自动恢复关闭，平时完全原厂不重启），切换成功自动双闪提示（闪 2 下 = 开启，闪 1 下 = 关闭），同步支持灯光面板一键切换。
 > - **GitHub Actions 云端自动编译**：推送至 `main` 自动运行宿主单测并编译 **ESP32-P4（postv3 / 16MB Flash）** 固件，同时产出 **OTA 升级包**（`P4-CAN-Universal-v3.35.3-OTA.bin`）与 **16MB 全量线刷包**（`P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin`）。
 
 A customized fork of **P4-CAN Universal v3.35.3** by [@06066060606060](https://github.com/06066060606060), running on an **ESP32-P4 + C6** board with **3 × SN65HVD230** CAN transceivers, for Tesla Model 3 / Model Y (legacy and Juniper / Highland) and Model Y L.

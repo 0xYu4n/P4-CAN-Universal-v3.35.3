@@ -184,6 +184,67 @@ int main() {
   assert(!lightingState.autoHazardActive);
   assert((sent.back().data[0] & 0x0Cu) == 0x00u);
 
+  // ── 7. 测试 P 挡长按主驾照明灯（0x3E2 byte1 bit6）3 秒切换临时 EAP + 双闪确认 ──
+  lightingHardBrakeHazard = false;
+  lightingTempEapActive = false;
+  lightingState.mapEap = {};
+  now = 10000;
+  gear118Raw = TESLA_GEAR_D; // D 挡绝不允许触发
+  gear118Ms = now;
+  uint8_t mapBtnOn[7] = {0x00, 0x40, 0, 0, 0, 0, 0};
+  uint8_t mapBtnOff[7] = {0x00, 0x00, 0, 0, 0, 0, 0};
+  lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
+  for (int i = 1; i <= 35; ++i) {
+    now = 10000u + static_cast<uint32_t>(i * 100);
+    gear118Ms = now;
+    lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
+    lightingService();
+  }
+  assert(!lightingTempEapActive); // D 挡长按 3.5s 绝不触发
+
+  // 松手并切回 P 挡，再长按 3 秒 -> 开启临时 EAP + 双闪 2 下（4 边沿）
+  now = 14000;
+  gear118Raw = 1u; // TESLA_GEAR_P
+  gear118Ms = now;
+  feedBody3E9();
+  lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOff, 3, now);
+  lightingService();
+  now = 14100;
+  lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
+  for (int i = 1; i <= 29; ++i) {
+    now = 14100u + static_cast<uint32_t>(i * 100);
+    gear118Ms = now;
+    lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
+    lightingService();
+    assert(!lightingTempEapActive);
+  }
+  now = 17100; // 满 3000ms
+  gear118Ms = now;
+  feedBody3E9();
+  lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
+  lightingService();
+  assert(lightingTempEapActive);
+  assert(lightingState.mapEap.hazardAckEdgesLeft == 4u);
+  assert(lightingState.autoHazardActive);
+  assert((sent.back().data[0] & 0x0Cu) == 0x04u);
+
+  // 松手后再长按 3 秒 -> 关闭临时 EAP + 双闪 1 下（2 边沿）
+  now = 18500;
+  gear118Ms = now;
+  lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOff, 3, now);
+  lightingService();
+  now = 18600;
+  lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
+  for (int i = 1; i <= 30; ++i) {
+    now = 18600u + static_cast<uint32_t>(i * 100);
+    gear118Ms = now;
+    if (i == 30) feedBody3E9();
+    lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
+    lightingService();
+  }
+  assert(!lightingTempEapActive);
+  assert(lightingState.mapEap.hazardAckEdgesLeft == 2u);
+
   std::cout << "test_drive_extra_host PASSED\n";
   return 0;
 }
