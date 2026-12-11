@@ -260,7 +260,8 @@ static bool feifanEapNrSet(bool on, const char *&note);
 static void feifanEapNrApplySessionState(bool enable, uint32_t now);
 static bool feifanEapNrPriorityYield(uint32_t now);
 static void feifanS3Load();
-static void lightingSyncEapStateFromPersisted();
+static bool feifanEapNrNvsSnapshot();
+static void lightingEapOverrideClear();
 #ifndef P4_TLSSC_NR_PRIORITY_YIELD
 #define P4_TLSSC_NR_PRIORITY_YIELD(nowMs) feifanEapNrPriorityYield(nowMs)
 #endif

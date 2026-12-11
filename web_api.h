@@ -3917,6 +3917,7 @@ static void httpFeatureBanned() {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid enabled\"}");
     return;
   }
+  lightingEapOverrideClear();  // 直接改底层开关：先结束本次临时 EAP 覆盖
   FeatureCfgSnapshot next = featureCfgRuntimeSnapshot();
   next.banned = enabled;
   if (!enabled) next.restore = false;
@@ -3930,7 +3931,6 @@ static void httpFeatureBanned() {
     (void)serviceSettingsSetRestore(false);
     feifanEapNrApplySessionState(false, millis());
   }
-  lightingSyncEapStateFromPersisted();
   server.send(200, "application/json", v3FeaturePolicyJson());
 }
 
@@ -3940,6 +3940,7 @@ static void httpFeatureTlsscRestore() {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid enabled\"}");
     return;
   }
+  lightingEapOverrideClear();  // 直接改底层开关：先结束本次临时 EAP 覆盖
   if (enabled && !bannedCar) {
     server.send(409, "application/json", "{\"ok\":false,\"error\":\"restore not allowed until Banned Car is on\"}");
     return;
@@ -3958,7 +3959,6 @@ static void httpFeatureTlsscRestore() {
     return;
   }
   if (!enabled) feifanEapNrApplySessionState(false, millis());
-  lightingSyncEapStateFromPersisted();
   server.send(200, "application/json", v3FeaturePolicyJson());
 }
 
@@ -5185,7 +5185,7 @@ static void httpServiceSettingsStats(){
   jw.boolean("canEnter",!canTxAdministrativeHold&&!canUsbPassive()&&p4CanAllRunning());jw.finish();server.send(200,"application/json",json);
 }
 static void httpServiceSettingsEnter(){if(serviceSettingsEnter()!=ESP_OK){server.send(409,"application/json","{\"error\":\"tx-unavailable\"}");return;}httpServiceSettingsStats();}
-static void httpServiceSettingsRestore(){bool enabled;if(!httpBoolArg("enabled",enabled)){server.send(400,"application/json","{\"error\":\"invalid-enabled\"}");return;}if(!serviceSettingsSetRestore(enabled)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}if(!enabled)feifanEapNrApplySessionState(false,millis());lightingSyncEapStateFromPersisted();httpServiceSettingsStats();}
+static void httpServiceSettingsRestore(){bool enabled;if(!httpBoolArg("enabled",enabled)){server.send(400,"application/json","{\"error\":\"invalid-enabled\"}");return;}lightingEapOverrideClear();if(!serviceSettingsSetRestore(enabled)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}if(!enabled)feifanEapNrApplySessionState(false,millis());httpServiceSettingsStats();}
 
 #include "automatic_shift/gear_shift_web.h"
 

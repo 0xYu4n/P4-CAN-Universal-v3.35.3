@@ -1,8 +1,12 @@
 #pragma once
 static portMUX_TYPE serviceSettingsMux=portMUX_INITIALIZER_UNLOCKED;
 static volatile bool chinaRestoreEnabled=false;
+static volatile bool chinaRestoreNvs=false; // NVS 影子值：EAP 临时覆盖结束时据此恢复运行态
 static uint32_t chinaRestoreTxOk=0,chinaRestoreTxFail=0;
-static void serviceSettingsLoad(){Preferences p;if(p.begin("features",true)){chinaRestoreEnabled=p.getBool("chinaRestore",false);p.end();}}
+static void serviceSettingsLoad(){Preferences p;if(p.begin("features",true)){chinaRestoreEnabled=p.getBool("chinaRestore",false);p.end();}chinaRestoreNvs=chinaRestoreEnabled;}
+static inline bool serviceSettingsRestoreNvsSnapshot(){
+  return chinaRestoreNvs;
+}
 static inline bool serviceSettingsRestoreSnapshot(){
   return chinaRestoreEnabled;
 }
@@ -15,7 +19,7 @@ static bool serviceSettingsSetRestore(bool enabled){
   if(!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
   Preferences p;bool saved=false;
   if(p.begin("features",false)){saved=p.putBool("chinaRestore",enabled)==sizeof(bool);p.end();}
-  if(saved){portENTER_CRITICAL(&serviceSettingsMux);chinaRestoreEnabled=enabled;portEXIT_CRITICAL(&serviceSettingsMux);}
+  if(saved){portENTER_CRITICAL(&serviceSettingsMux);chinaRestoreEnabled=enabled;chinaRestoreNvs=enabled;portEXIT_CRITICAL(&serviceSettingsMux);}
   xSemaphoreGive(canTxBarrierMutex);return saved;
 }
 // One enqueue attempt per explicit click; no saved entry request or retry.

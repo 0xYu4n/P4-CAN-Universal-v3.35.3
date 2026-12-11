@@ -13,7 +13,9 @@ static constexpr uint16_t DRIVE_EXTRA_ID_FRONT_POWER  = 0x2E5u; // ID2E5FrontInv
 
 // 自定义动能回收原始值（与 0x334 byte[2] 实车标定一致：20=100% 标准，10=50% 低，0=0% 滑行）
 static constexpr uint8_t DRIVE_REGEN_RAW_STOCK = 0xFFu;
-static constexpr uint8_t DRIVE_REGEN_RAW_0     = 0u;
+// 「0%」用 raw=1：与上游 AP 驾驶策略 MINIMAL 同值（实车验证）；raw=0 未经验证，可能被 DI 视为无效。
+static constexpr uint8_t DRIVE_REGEN_RAW_0     = 1u;
+static constexpr uint8_t DRIVE_REGEN_RAW_0_LEGACY = 0u; // custom.1~10 保存的旧值，读取时迁移为 1
 static constexpr uint8_t DRIVE_REGEN_RAW_25    = 5u;
 static constexpr uint8_t DRIVE_REGEN_RAW_50    = 10u;
 static constexpr uint8_t DRIVE_REGEN_RAW_75    = 15u;
@@ -26,6 +28,7 @@ static inline bool driveExtraRegenSelectablePure(uint8_t raw) {
 }
 
 static inline uint8_t driveExtraRegenSanitizePure(uint8_t raw) {
+  if (raw == DRIVE_REGEN_RAW_0_LEGACY) return DRIVE_REGEN_RAW_0;
   return driveExtraRegenSelectablePure(raw) ? raw : DRIVE_REGEN_RAW_STOCK;
 }
 

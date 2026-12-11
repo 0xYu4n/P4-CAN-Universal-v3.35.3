@@ -59,48 +59,7 @@ struct Preferences {
   void end() {}
 };
 
-// Mock EAP / featureCfg / service_settings / feifan_eap_norestart 完整持久化与内存态
-volatile bool bannedCar = false;
-volatile bool tlsscRestoreEnabled = false;
-volatile bool chinaRestoreEnabled = false;
-volatile bool eapNrEnabled = false;
-bool nvsBanned = false, nvsRestore = false, nvsChinaRestore = false, nvsEapNrOn = false;
-uint32_t eapNrWakeCalls = 0;
-
-struct FeatureCfgSnapshot {
-  bool banned = false;
-  bool restore = false;
-};
-FeatureCfgSnapshot featureCfgRuntimeSnapshot() { return {bannedCar, tlsscRestoreEnabled}; }
-bool featureCfgPersistCandidate(const FeatureCfgSnapshot &v) {
-  if (!writeOk) return false;
-  nvsBanned = v.banned;
-  nvsRestore = v.restore;
-  return true;
-}
-void featureCfgRuntimeRestore(const FeatureCfgSnapshot &v) {
-  bannedCar = v.banned;
-  tlsscRestoreEnabled = v.restore;
-}
-bool serviceSettingsRestoreSnapshot() { return chinaRestoreEnabled; }
-void serviceSettingsSetRestoreMemoryOnly(bool enabled) { chinaRestoreEnabled = enabled; }
-bool serviceSettingsSetRestore(bool enabled) {
-  if (!writeOk) return false;
-  nvsChinaRestore = enabled;
-  chinaRestoreEnabled = enabled;
-  return true;
-}
-bool feifanEapNrSet(bool on, const char *&note) {
-  note = "applied";
-  if (!writeOk) return false;
-  nvsEapNrOn = on;
-  eapNrEnabled = on;
-  return true;
-}
-void feifanEapNrApplySessionState(bool enable, uint32_t) {
-  eapNrEnabled = enable;
-  if (enable) eapNrWakeCalls++;
-}
+#include "fakes/eap_settings_fake.h"
 
 #include "runtime_gate_pure.h"
 #include "lighting/lighting_runtime.h"
@@ -144,7 +103,16 @@ static void sendStockHorn(bool pressed) {
 int main() {
   lightingState = {};
   sent.clear();
-  assert(lightingHornPulse == true);
+  // 默认关闭：未开启时长按 3 秒松手绝不鸣笛
+  lightingSettingsLoad();
+  assert(lightingHornPulse == false);
+  now = 500;
+  sendStock273();
+  for (int i = 0; i <= 30; ++i) { now = 500u + static_cast<uint32_t>(i * 100); sendStockHorn(true); lightingService(); }
+  now = 3700; sendStockHorn(false); lightingService();
+  assert(!lightingState.hornPulse.active && sent.empty());
+  lightingState = {};
+  lightingHornPulse = true;
   now = 1000;
   sendStock273();
   sendStockHorn(true);
@@ -185,6 +153,18 @@ int main() {
   assert(lightingState.hornPulse.active);
   assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == LIGHTING_3C2_HORN_MASK);
 
+  // 模板过期（>1500ms 未收到车端 0x3C2 MUX0）时绝不再用旧模板发帧
+  {
+    LightingRuntime saved = lightingState;
+    const uint32_t savedNow = now;
+    const size_t before = sent.size();
+    now = savedNow + 1600u;  // 期间没有任何车端 MUX0 帧
+    lightingService();
+    assert(sent.size() == before);
+    lightingState = saved;
+    now = savedNow;
+  }
+
   // 再轻按一下喇叭（超过 25ms 或非回显）立即取消并发送释放帧 (d0 bit2 = 0x00)
   now = 3310;
   sendStockHorn(true);
@@ -214,19 +194,14 @@ int main() {
 
   // ── EAP 三模式开关 + NVS 持久化 + 重启还原 + P 档照明灯手势全链路验证 ──
   auto simulateReboot = [&]() {
-    bannedCar = nvsBanned;
-    tlsscRestoreEnabled = nvsBanned && nvsRestore;
-    chinaRestoreEnabled = nvsChinaRestore;
-    eapNrEnabled = nvsEapNrOn;
-    lightingTempEapActive = false;
-    lightingEapPersisted = false;
+    fakeEapReboot();
     lightingSettingsLoad();
   };
 
   // 1) 模拟旧版 NVS 里开着永久 EAP（被封车辆 + TLSSC 恢复 + chinaRestore + 免重启）
-  nvsBanned = true; nvsRestore = true; nvsChinaRestore = true; nvsEapNrOn = true;
+  featureCfgNvsBanned = true; featureCfgNvsRestore = true; nvsChinaRestore = true; nvsEapNrOn = true;
   simulateReboot();
-  assert(lightingCurrentEapModeLocked() == 2u);
+  assert(lightingCurrentEapMode() == 2u);
   assert(bannedCar && tlsscRestoreEnabled && chinaRestoreEnabled && eapNrEnabled);
 
   // 2) 网页切「关闭 (0)」必须彻底清掉全部运行时和 NVS 持久化标志
@@ -234,12 +209,12 @@ int main() {
   httpLightingUpdate();
   assert(server.status == 200);
   assert(!bannedCar && !tlsscRestoreEnabled && !chinaRestoreEnabled && !eapNrEnabled);
-  assert(!nvsBanned && !nvsRestore && !nvsChinaRestore && !nvsEapNrOn);
-  assert(lightingCurrentEapModeLocked() == 0u);
+  assert(!featureCfgNvsBanned && !featureCfgNvsRestore && !nvsChinaRestore && !nvsEapNrOn);
+  assert(lightingCurrentEapMode() == 0u);
   // 模拟重启：必须保持完全关闭
   simulateReboot();
   assert(!bannedCar && !tlsscRestoreEnabled && !chinaRestoreEnabled && !eapNrEnabled);
-  assert(lightingCurrentEapModeLocked() == 0u);
+  assert(lightingCurrentEapMode() == 0u);
 
   // 3) 网页切「本次临时开启 (1)」：内存立即拉起，但 NVS 保持关闭，重启自动回关闭
   const uint32_t wakesBefore = eapNrWakeCalls;
@@ -247,28 +222,28 @@ int main() {
   httpLightingUpdate();
   assert(server.status == 200);
   assert(bannedCar && tlsscRestoreEnabled && chinaRestoreEnabled && eapNrEnabled);
-  assert(!nvsBanned && !nvsRestore && !nvsChinaRestore && !nvsEapNrOn);
-  assert(lightingCurrentEapModeLocked() == 1u);
+  assert(!featureCfgNvsBanned && !featureCfgNvsRestore && !nvsChinaRestore && !nvsEapNrOn);
+  assert(lightingCurrentEapMode() == 1u);
   assert(eapNrWakeCalls > wakesBefore);
   simulateReboot();
   assert(!bannedCar && !tlsscRestoreEnabled && !chinaRestoreEnabled && !eapNrEnabled);
-  assert(lightingCurrentEapModeLocked() == 0u);
+  assert(lightingCurrentEapMode() == 0u);
 
   // 4) 网页切「永久自动开启 (2)」：内存与 NVS 均开启，重启后保持开启
   server.args = {{"eapMode", "2"}};
   httpLightingUpdate();
   assert(server.status == 200);
   assert(bannedCar && tlsscRestoreEnabled && chinaRestoreEnabled && eapNrEnabled);
-  assert(nvsBanned && nvsRestore && nvsChinaRestore && nvsEapNrOn);
-  assert(lightingCurrentEapModeLocked() == 2u);
+  assert(featureCfgNvsBanned && featureCfgNvsRestore && nvsChinaRestore && nvsEapNrOn);
+  assert(lightingCurrentEapMode() == 2u);
   simulateReboot();
   assert(bannedCar && tlsscRestoreEnabled && chinaRestoreEnabled && eapNrEnabled);
-  assert(lightingCurrentEapModeLocked() == 2u);
+  assert(lightingCurrentEapMode() == 2u);
 
   // 5) 切回关闭后，测试 P 档长按主驾照明灯 3 秒切换本次临时 EAP（不写 NVS）
   server.args = {{"eapMode", "0"}};
   httpLightingUpdate();
-  assert(lightingCurrentEapModeLocked() == 0u);
+  assert(lightingCurrentEapMode() == 0u);
   gear118Raw = 1u; // P 档
   now = 10000;
   gear118Ms = now;
@@ -282,8 +257,8 @@ int main() {
   lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 8, mapPressed, 3, now);
   lightingService();
   assert(bannedCar && tlsscRestoreEnabled && chinaRestoreEnabled && eapNrEnabled);
-  assert(!nvsBanned && !nvsRestore && !nvsChinaRestore && !nvsEapNrOn);
-  assert(lightingCurrentEapModeLocked() == 1u);
+  assert(!featureCfgNvsBanned && !featureCfgNvsRestore && !nvsChinaRestore && !nvsEapNrOn);
+  assert(lightingCurrentEapMode() == 1u);
   // 松开再长按 3 秒关闭
   now = 13200; gear118Ms = now;
   lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 8, mapReleased, 3, now);
@@ -295,7 +270,48 @@ int main() {
   lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 8, mapPressed, 3, now);
   lightingService();
   assert(!bannedCar && !tlsscRestoreEnabled && !chinaRestoreEnabled && !eapNrEnabled);
-  assert(lightingCurrentEapModeLocked() == 0u);
+  assert(lightingCurrentEapMode() == 0u);
+
+  // 6) 回归：本次临时 EAP 期间修改任何其它设置，临时态绝不能被写进 NVS，
+  //    也不能把临时 EAP 顺手关掉（Gemini 版 custom.10 的 bug）。
+  server.args = {{"eapMode", "1"}};
+  httpLightingUpdate();
+  assert(server.status == 200 && lightingCurrentEapMode() == 1u);
+  {
+    FeatureCfgSnapshot other = featureCfgRuntimeSnapshot();
+    other.lab = true;  // 改一个无关设置并存盘
+    assert(featureCfgPersistCandidate(other));
+    featureCfgRuntimeRestore(other);
+  }
+  assert(!featureCfgNvsBanned && !featureCfgNvsRestore);       // NVS 未被污染
+  assert(bannedCar && tlsscRestoreEnabled && eapNrEnabled);   // 运行态仍开着
+  assert(lightingCurrentEapMode() == 1u);
+  simulateReboot();
+  assert(lightingCurrentEapMode() == 0u && !bannedCar && !eapNrEnabled);
+
+  // 7) 回归：永久模式下用顶灯手势临时关闭，再改无关设置，NVS 仍保持永久开启
+  server.args = {{"eapMode", "2"}};
+  httpLightingUpdate();
+  assert(lightingCurrentEapMode() == 2u);
+  lightingApplyEapRuntime(false, now, false);
+  assert(lightingCurrentEapMode() == 0u && !bannedCar);
+  {
+    FeatureCfgSnapshot other = featureCfgRuntimeSnapshot();
+    other.lab = false;
+    assert(featureCfgPersistCandidate(other));
+    featureCfgRuntimeRestore(other);
+  }
+  assert(featureCfgNvsBanned && featureCfgNvsRestore && !bannedCar);
+  // 服务模式直接操作底层开关前清除覆盖：运行态回到 NVS（永久开启）
+  lightingEapOverrideClear();
+  assert(eapSessionOverride == EAP_OVERRIDE_NONE);
+  assert(bannedCar && tlsscRestoreEnabled && chinaRestoreEnabled && eapNrEnabled);
+  assert(lightingCurrentEapMode() == 2u);
+  simulateReboot();
+  assert(lightingCurrentEapMode() == 2u);
+  server.args = {{"eapMode", "0"}};
+  httpLightingUpdate();
+  assert(lightingCurrentEapMode() == 0u);
 
   std::cout << "test_horn_pulse_host PASSED (" << sent.size() << " frames verified + EAP modes verified)\n";
   return 0;

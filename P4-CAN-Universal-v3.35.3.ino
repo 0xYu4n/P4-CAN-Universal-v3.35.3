@@ -81,10 +81,12 @@
 #include "json_writer_arduino.h"
 #include "feifan_battery.h"   // BMS 只读解析（首页电池卡数据源）
 #include "feifan_body_state.h" // 车身门盖/转向角/CAN胎压只读解析
+#include "scroll_gear_pure.h"   // 滚轮换挡安全判定（刹车 + 零速 + 数据新鲜）
+#include "eap_session_pure.h"   // EAP 本次临时/持久 覆盖层纯逻辑
 #include "drive_assist_extra_pure.h" // 多挡动能回收 / 地板油切运动 / 零百与电机功率纯逻辑
 
 #ifndef FW_CUSTOM_REV
-#define FW_CUSTOM_REV "c10"
+#define FW_CUSTOM_REV "c11"
 #endif
 #define FW_VERSION "v3.35.3-" FW_CUSTOM_REV
 

@@ -61,18 +61,7 @@ struct Preferences {
   void end() {}
 };
 
-volatile bool bannedCar = false;
-volatile bool tlsscRestoreEnabled = false;
-volatile bool chinaRestoreEnabled = false;
-struct FeatureCfgSnapshot { bool banned = false; bool restore = false; };
-FeatureCfgSnapshot featureCfgRuntimeSnapshot() { return {bannedCar, tlsscRestoreEnabled}; }
-bool featureCfgPersistCandidate(const FeatureCfgSnapshot &) { return writeOk; }
-void featureCfgRuntimeRestore(const FeatureCfgSnapshot &v) { bannedCar = v.banned; tlsscRestoreEnabled = v.restore; }
-bool serviceSettingsRestoreSnapshot() { return chinaRestoreEnabled; }
-void serviceSettingsSetRestoreMemoryOnly(bool enabled) { chinaRestoreEnabled = enabled; }
-bool serviceSettingsSetRestore(bool enabled) { if (!writeOk) return false; chinaRestoreEnabled = enabled; return true; }
-bool feifanEapNrSet(bool, const char *&note) { note = "applied"; return writeOk; }
-void feifanEapNrApplySessionState(bool, uint32_t) {}
+#include "fakes/eap_settings_fake.h"
 
 #include "runtime_gate_pure.h"
 #include "lighting/lighting_runtime.h"
@@ -101,7 +90,10 @@ int main() {
   assert(driveExtraDecodeInverterPowerKwX10Pure(pNeg, 8) == -100);
 
   // ── 2. 测试多挡动能回收校验 ──
-  assert(driveExtraRegenSanitizePure(DRIVE_REGEN_RAW_0) == 0u);
+  assert(DRIVE_REGEN_RAW_0 == 1u);  // 0% 用上游实车验证的 MINIMAL=1，不发 0
+  assert(driveExtraRegenSanitizePure(DRIVE_REGEN_RAW_0) == 1u);
+  assert(driveExtraRegenSanitizePure(0u) == 1u);   // custom.1~10 旧 NVS 值迁移
+  assert(!driveExtraRegenSelectablePure(0u));     // 网页不再接受 0
   assert(driveExtraRegenSanitizePure(DRIVE_REGEN_RAW_25) == 5u);
   assert(driveExtraRegenSanitizePure(DRIVE_REGEN_RAW_50) == 10u);
   assert(driveExtraRegenSanitizePure(DRIVE_REGEN_RAW_75) == 15u);
@@ -199,7 +191,7 @@ int main() {
 
   // ── 7. 测试 P 挡长按主驾照明灯（0x3E2 byte1 bit6）3 秒切换临时 EAP + 双闪确认 ──
   lightingHardBrakeHazard = false;
-  lightingTempEapActive = false;
+  fakeEapReboot();
   lightingState.mapEap = {};
   now = 10000;
   gear118Raw = TESLA_GEAR_D; // D 挡绝不允许触发
@@ -213,7 +205,7 @@ int main() {
     lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
     lightingService();
   }
-  assert(!lightingTempEapActive); // D 挡长按 3.5s 绝不触发
+  assert(!lightingEapActiveNow()); // D 挡长按 3.5s 绝不触发
 
   // 松手并切回 P 挡，再长按 3 秒 -> 开启临时 EAP + 双闪 2 下（4 边沿）
   now = 14000;
@@ -229,14 +221,14 @@ int main() {
     gear118Ms = now;
     lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
     lightingService();
-    assert(!lightingTempEapActive);
+    assert(!lightingEapActiveNow());
   }
   now = 17100; // 满 3000ms
   gear118Ms = now;
   feedBody3E9();
   lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
   lightingService();
-  assert(lightingTempEapActive);
+  assert(lightingEapActiveNow());
   assert(lightingState.mapEap.hazardAckEdgesLeft == 4u);
   assert(lightingState.autoHazardActive);
   assert((sent.back().data[0] & 0x0Cu) == 0x04u);
@@ -255,13 +247,13 @@ int main() {
     lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, mapBtnOn, 3, now);
     lightingService();
   }
-  assert(!lightingTempEapActive);
+  assert(!lightingEapActiveNow());
   assert(lightingState.mapEap.hazardAckEdgesLeft == 2u);
 
   // ── 8. 测试 EAP 三挡模式（0=关闭, 1=本次临时, 2=每次上电自动）──
-  assert(lightingSetEapMode(1u) && lightingCurrentEapModeLocked() == 1u && !lightingEapPersisted);
-  assert(lightingSetEapMode(2u) && lightingCurrentEapModeLocked() == 2u && lightingEapPersisted);
-  assert(lightingSetEapMode(0u) && lightingCurrentEapModeLocked() == 0u && !lightingEapPersisted);
+  assert(lightingSetEapMode(1u) && lightingCurrentEapMode() == 1u && !lightingEapPersistedNow());
+  assert(lightingSetEapMode(2u) && lightingCurrentEapMode() == 2u && lightingEapPersistedNow());
+  assert(lightingSetEapMode(0u) && lightingCurrentEapMode() == 0u && !lightingEapPersistedNow());
 
   std::cout << "test_drive_extra_host PASSED\n";
   return 0;

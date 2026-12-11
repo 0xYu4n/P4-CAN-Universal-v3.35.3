@@ -18,6 +18,8 @@ jobs:
           /tmp/test_horn_pulse_host
           g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -I . tests/test_drive_extra_host.cpp -o /tmp/test_drive_extra_host
           /tmp/test_drive_extra_host
+          g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -I . tests/test_scroll_gear_host.cpp -o /tmp/test_scroll_gear_host
+          /tmp/test_scroll_gear_host
 
       - name: Rebuild embedded dashboard
         run: |

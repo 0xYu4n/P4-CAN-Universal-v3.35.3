@@ -51,7 +51,7 @@ struct LightingRuntime {
   LightingExtGesturePure ext={};
   LightingCorneringPure cornering={};
   bool extBody3e9Sent=false, extStalk249Sent=false, vcleft3c2Sent=false, lastExtPullSent=false, lastBodyStrobePullSent=false, lastVcleftPullSent=false;
-  bool vcleftMux0Sent=false, lastVcleftMux0Level=false, vcleftMux0FollowPending=false, vcleftMux0EchoPending=false;
+  bool vcleftMux0Sent=false, lastVcleftMux0Level=false, vcleftMux0EchoPending=false;
   bool corneringFollowPending=false, corneringAsserted=false;
   bool frontFogStrobeAsserted=false, frontFogStrobeSent=false;
   uint32_t lastBodyAttempt=0, lastStalkAttempt=0, lastVcleftAttempt=0, lastVcleftMux0Attempt=0, strobeConflicts=0;
@@ -73,11 +73,9 @@ static bool lightingLowBeamFollowStrobe=false;
 static bool lightingFrontFogFollowStrobe=false;
 static bool lightingCorneringFog=false;
 static bool lightingFrontFogManual=false;
-static bool lightingHornPulse=true;
+static bool lightingHornPulse=false; // 默认关闭：长按喇叭 2 秒是常见的正常警示动作
 static bool lightingReverseHazard=false;
 static bool lightingHardBrakeHazard=false;
-static bool lightingTempEapActive=false;
-static bool lightingEapPersisted=false;
 static uint32_t lightingTxOk=0,lightingTxFail=0;
 
 static bool lightingApSnapshot(uint32_t now) {
@@ -108,14 +106,12 @@ static void lightingSettingsLoad(){
     lightingCorneringFog=(ext&0x20u)!=0u;
     lightingFrontFogFollowStrobe=(ext&0x40u)!=0u;
     lightingFrontFogManual=(ext&0x80u)!=0u;
-    lightingHornPulse=((ext&0x200u)!=0u)?((ext&0x100u)!=0u):true;
+    lightingHornPulse=((ext&0x200u)!=0u)&&((ext&0x100u)!=0u);
     lightingReverseHazard=(ext&0x400u)!=0u;
     lightingHardBrakeHazard=(ext&0x800u)!=0u;
   }
-  lightingEapPersisted=(bannedCar&&(tlsscRestoreEnabled||serviceSettingsRestoreSnapshot()));
-  lightingTempEapActive=lightingEapPersisted;
 }
-static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow=false,bool frontFogManual=false,bool hornPulse=true,bool reverseHazard=false,bool hardBrakeHazard=false){
+static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow=false,bool frontFogManual=false,bool hornPulse=false,bool reverseHazard=false,bool hardBrakeHazard=false){
   doubleFlashCount=lightingDoubleFlashSanitizePure(doubleFlashCount);
   if(!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
   Preferences p;bool saved=false;
@@ -224,36 +220,49 @@ static bool lightingTriggerRearFogBurst(){
   portEXIT_CRITICAL(&lightingSettingsMux);
   return true;
 }
-static void lightingSyncEapStateFromPersisted(){
-  const bool on=bannedCar&&(tlsscRestoreEnabled||serviceSettingsRestoreSnapshot());
-  portENTER_CRITICAL(&lightingSettingsMux);
-  lightingEapPersisted=on;
-  lightingTempEapActive=on;
-  portEXIT_CRITICAL(&lightingSettingsMux);
+// ── EAP 三挡模式（关闭 / 本次临时 / 每次上电）────────────────────
+// 运行态是否生效：与 0x331 echo / 免重启补发的前提一致。
+static bool lightingEapActiveNow(){
+  return eapActivePure(bannedCar,tlsscRestoreEnabled,serviceSettingsRestoreSnapshot());
 }
+// NVS 中是否为「每次上电自动」。
+static bool lightingEapPersistedNow(){
+  return eapActivePure(featureCfgNvsBanned,featureCfgNvsRestore,serviceSettingsRestoreNvsSnapshot());
+}
+static uint8_t lightingCurrentEapMode(){
+  return eapModeDerivePure(lightingEapActiveNow(),lightingEapPersistedNow());
+}
+// 本次临时开/关：只改运行态 + 打上覆盖标记，绝不写 NVS。
 static void lightingApplyEapRuntime(bool enable, uint32_t now, bool ackHazard){
+  eapSessionOverride=enable?EAP_OVERRIDE_ON:EAP_OVERRIDE_OFF;
   bannedCar=enable;
   tlsscRestoreEnabled=enable;
   serviceSettingsSetRestoreMemoryOnly(enable);
   feifanEapNrApplySessionState(enable,now);
-  portENTER_CRITICAL(&lightingSettingsMux);
-  lightingTempEapActive=enable;
-  if(ackHazard)lightingMapLightEapStartAckPure(lightingState.mapEap,enable,now);
-  portEXIT_CRITICAL(&lightingSettingsMux);
+  if(ackHazard){
+    portENTER_CRITICAL(&lightingSettingsMux);
+    lightingMapLightEapStartAckPure(lightingState.mapEap,enable,now);
+    portEXIT_CRITICAL(&lightingSettingsMux);
+  }
+}
+// 结束临时覆盖：运行态全部回到 NVS 值。服务模式里直接改底层开关前调用。
+static void lightingEapOverrideClear(){
+  if(!eapOverrideActivePure(eapSessionOverride))return;
+  eapSessionOverride=EAP_OVERRIDE_NONE;
+  bannedCar=featureCfgNvsBanned;
+  tlsscRestoreEnabled=featureCfgNvsRestore;
+  serviceSettingsSetRestoreMemoryOnly(serviceSettingsRestoreNvsSnapshot());
+  feifanEapNrApplySessionState(feifanEapNrNvsSnapshot(),millis());
 }
 static bool lightingSetTempEap(bool enable){
   lightingApplyEapRuntime(enable,millis(),true);
   return true;
 }
-static uint8_t lightingCurrentEapModeLocked(){
-  const bool active=lightingTempEapActive||(bannedCar&&(tlsscRestoreEnabled||serviceSettingsRestoreSnapshot()));
-  if(!active)return 0u;
-  return lightingEapPersisted?2u:1u;
-}
 static bool lightingSetEapMode(uint8_t mode){
-  if(mode>2u)return false;
+  if(mode>EAP_MODE_PERSISTENT)return false;
   const uint32_t now=millis();
-  const bool wantPersist=(mode==2u);
+  const bool wantPersist=(mode==EAP_MODE_PERSISTENT);
+  // 先写 NVS（快照在覆盖期间自动取 NVS 原值，只改 banned/restore 两项）。
   FeatureCfgSnapshot next=featureCfgRuntimeSnapshot();
   next.banned=wantPersist;
   next.restore=wantPersist;
@@ -261,11 +270,19 @@ static bool lightingSetEapMode(uint8_t mode){
   if(!serviceSettingsSetRestore(wantPersist))return false;
   const char *nrNote=nullptr;
   if(!feifanEapNrSet(wantPersist,nrNote))return false;
+  if(mode==EAP_MODE_SESSION){
+    // NVS 已全部写为关闭；运行态由覆盖层临时打开，断电即恢复关闭。
+    lightingApplyEapRuntime(true,now,true);
+    return true;
+  }
+  eapSessionOverride=EAP_OVERRIDE_NONE;
   featureCfgRuntimeRestore(next);
-  portENTER_CRITICAL(&lightingSettingsMux);
-  lightingEapPersisted=wantPersist;
-  portEXIT_CRITICAL(&lightingSettingsMux);
-  lightingApplyEapRuntime(mode!=0u,now,mode!=0u);
+  if(!wantPersist)feifanEapNrApplySessionState(false,now);
+  if(wantPersist){
+    portENTER_CRITICAL(&lightingSettingsMux);
+    lightingMapLightEapStartAckPure(lightingState.mapEap,true,now);
+    portEXIT_CRITICAL(&lightingSettingsMux);
+  }
   return true;
 }
 static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *data,uint32_t epoch,uint32_t ms){
@@ -350,9 +367,6 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
           s.vcleftMux0.valid=true;s.vcleftMux0.ms=ms;s.vcleftMux0.dlc=8;memcpy(s.vcleftMux0.data,data,8);
           lightingHornFlashObservePure(s.horn,lightingHornFlash,hornPressed,true,ms);
           lightingHornPulseObservePure(s.hornPulse,lightingHornPulse,hornPressed,true,ms);
-          if(s.hornPulse.active&&hornPressed){
-            s.vcleftMux0FollowPending=true;
-          }
         }
         bool hbMux1=false;
         const bool hbPressedRaw=lightingVcleftHighBeamBtnPure(data,dlc,hbMux1);
@@ -494,7 +508,7 @@ static void lightingService(){
     s.run={};s.train={};s.dynamic={};s.dynSent=false;s.horn3e9Sent=false;
     s.autoHazardSent=false;s.autoHazardActive=false;s.revHazardHoldUntilMs=0u;s.hardBrakeHazardUntilMs=0u;
     s.extBody3e9Sent=false;s.extStalk249Sent=false;s.vcleft3c2Sent=false;s.lastVcleftPullSent=false;
-    s.vcleftMux0Sent=false;s.lastVcleftMux0Level=false;s.vcleftMux0FollowPending=false;s.vcleftMux0EchoPending=false;
+    s.vcleftMux0Sent=false;s.lastVcleftMux0Level=false;s.vcleftMux0EchoPending=false;
     lightingHs2ResetPure(s.hs2);s.strobeReleaseNeeded=false;
     lightingHornFlashResetPure(s.horn);
     lightingHornPulseResetPure(s.hornPulse);
@@ -541,12 +555,10 @@ static void lightingService(){
       s.hardBrakeHazardUntilMs=0u;
     }
     // P 挡长按主驾照明灯 3 秒切换本次临时 EAP（不写 NVS）+ 双闪确认脉冲
-    const bool isParkNow=(gearMs!=0u&&lightingAgeOkPure(now,gearMs,1000u)&&gear==1u);
+    const bool isParkNow=(gearMs!=0u&&lightingAgeOkPure(now,gearMs,1000u)&&gear==LIGHTING_GEAR_P);
     if(lightingMapLightEapStepPure(s.mapEap,isParkNow,now)){
-      const bool currentlyOn=lightingTempEapActive||(bannedCar&&(tlsscRestoreEnabled||serviceSettingsRestoreSnapshot()));
       toggleTempEapReq=true;
-      toggleTempEapTarget=!currentlyOn;
-      lightingTempEapActive=toggleTempEapTarget;
+      toggleTempEapTarget=!lightingEapActiveNow();
       lightingMapLightEapStartAckPure(s.mapEap,toggleTempEapTarget,now);
     }
     const bool eapAckHazard=lightingMapLightEapAckStepPure(s.mapEap,now);
@@ -687,7 +699,7 @@ static void lightingService(){
     const bool hornPulseLevel=lightingHornPulseStepPure(s.hornPulse,lightingHornPulse,now);
     const bool hornPulseActive=s.hornPulse.active;
     const bool hornPulseRelease=(!hornPulseActive&&(s.hornPulse.releaseNeeded||s.vcleftMux0Sent));
-    if(s.vcleftMux0.valid&&(hornPulseActive||hornPulseRelease)){
+    if(s.vcleftMux0.valid&&lightingAgeOkPure(now,s.vcleftMux0.ms,1500u)&&(hornPulseActive||hornPulseRelease)){
       const bool wantHornOn=hornPulseActive?hornPulseLevel:false;
       const bool hornFlipped=(hornPulseActive&&(wantHornOn!=s.lastVcleftMux0Level||!s.vcleftMux0Sent));
       if(hornFlipped||hornPulseRelease||uint32_t(now-s.lastVcleftMux0Attempt)>=20u){
@@ -698,10 +710,8 @@ static void lightingService(){
           ?(uint8_t)(vcleftMux0Out.data[0]|LIGHTING_3C2_HORN_MASK)
           :(uint8_t)(vcleftMux0Out.data[0]&~LIGHTING_3C2_HORN_MASK);
         vcleftMux0NextSent=hornPulseActive;vcleftMux0NextLevel=wantHornOn;vcleftMux0RelStep=hornPulseRelease;
-        s.vcleftMux0FollowPending=false;s.lastVcleftMux0Attempt=now;
+        s.lastVcleftMux0Attempt=now;
       }
-    }else if(!hornPulseActive){
-      s.vcleftMux0FollowPending=false;
     }
 
     // C) 0x273 前后雾灯融合随动通路（后雾灯领航 + 倒车后雾灯 + 转向辅助前雾灯）

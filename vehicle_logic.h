@@ -4934,6 +4934,8 @@ static FeatureCfgSnapshot featureCfgRuntimeSnapshot() {
   FeatureCfgSnapshot out = {labMenuEnabled, bannedCar, doorOpenCancelEnabled,
       tlsscRestoreEnabled, apDriveProfileEnabled, apDriveProfileRegenRaw,
       false, 0u, 0u, false, 0u};
+  eapSnapshotMaskPure(eapSessionOverride, featureCfgNvsBanned, featureCfgNvsRestore,
+                      out.banned, out.restore);
   portENTER_CRITICAL(&nagRightScrollMux);
   out.rightScroll = nagTorqueRightScrollEnabled;
   out.rightInterval = nagTorqueRightScrollIntervalSeconds;
@@ -4945,9 +4947,11 @@ static FeatureCfgSnapshot featureCfgRuntimeSnapshot() {
 }
 static void featureCfgRuntimeRestore(const FeatureCfgSnapshot &value) {
   labMenuEnabled = value.lab;
-  bannedCar = value.banned;
+  bool banned = value.banned, restore = value.restore;
+  eapRuntimeApplyPure(eapSessionOverride, banned, restore);
+  bannedCar = banned;
   doorOpenCancelEnabled = value.door;
-  tlsscRestoreEnabled = value.restore;
+  tlsscRestoreEnabled = restore;
   portENTER_CRITICAL(&stateMux);
   apDriveProfileEnabled = value.apDrive; apDriveProfileRegenRaw = value.regen;
   portEXIT_CRITICAL(&stateMux);
@@ -5399,6 +5403,8 @@ static void featureCfgLoad() {
     bannedCar = storedBanned;
     doorOpenCancelEnabled = storedDoor;
     tlsscRestoreEnabled = storedBanned && storedRestore;
+    featureCfgNvsBanned = storedBanned;
+    featureCfgNvsRestore = storedBanned && storedRestore;
     portENTER_CRITICAL(&blinkAMux);
     blinkerTxMode = blinkerTxStoredModePure(
         persistedBlinkerTx, activeProfileIsYl());
@@ -5482,6 +5488,10 @@ static bool featureCfgPersistCandidate(const FeatureCfgSnapshot &v) {
       nagRightScrollPatternSanitize(v.rightPattern), (uint8_t)v.tsl9Periodic,
       (uint8_t)tsl9Interval, (uint8_t)(tsl9Interval >> 8u)};
   const bool saved = nvsCheckedWriteBlob("features", "cfg3282", bytes, sizeof(bytes));
+  if (saved) {
+    featureCfgNvsBanned = v.banned;
+    featureCfgNvsRestore = v.banned && v.restore;
+  }
   return saved;
 }
 

@@ -141,6 +141,11 @@ static volatile bool s3xyFeatureEnabled = false;
 static volatile bool doorOpenCancelEnabled = false;
 static volatile bool bannedCar = false;
 static volatile bool tlsscRestoreEnabled = false;
+// EAP 会话覆盖层（见 eap_session_pure.h）：本次临时开/关只改运行态，
+// featureCfg 存盘时用下面两个 NVS 影子值替换，临时态绝不泄漏进 NVS。
+static volatile int8_t eapSessionOverride = EAP_OVERRIDE_NONE;
+static volatile bool featureCfgNvsBanned = false;
+static volatile bool featureCfgNvsRestore = false;
 static portMUX_TYPE driverMonitoringControlMux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool driverMonitoringDisableEnabled = false;
 static portMUX_TYPE isaSuppressionControlMux = portMUX_INITIALIZER_UNLOCKED;

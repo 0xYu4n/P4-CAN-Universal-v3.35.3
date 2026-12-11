@@ -123,6 +123,7 @@ struct EapNrRebootRec {
 };
 
 static volatile bool eapNrEnabled = true;       // 开关（NVS 持久化，默认开启）
+static volatile bool eapNrEnabledNvs = true;    // NVS 影子值：EAP 临时覆盖结束时据此恢复运行态
 static uint8_t eapNrFrame[8] = {};              // 缓存的那条 0x331（已补丁）
 static volatile uint8_t eapNrFrameLen = 0;
 static volatile bool eapNrFrameValid = false;
@@ -177,6 +178,7 @@ static void feifanEapNrLoad() {
   Preferences p;
   if (!p.begin(FEIFAN_EAP_NR_NS, true)) return;
   eapNrEnabled = p.getBool(FEIFAN_EAP_NR_KEY_ON, true);
+  eapNrEnabledNvs = eapNrEnabled;
   // 租约模式默认开：新老用户升级后自动拿到新行为，关掉则回到 180s/1800 帧/10Hz。
   eapNrLeaseEnabled = p.getBool(FEIFAN_EAP_NR_KEY_LEASE, true);
   String hex = p.getString(FEIFAN_EAP_NR_KEY_HEX, "");
@@ -259,6 +261,7 @@ static bool feifanEapNrSet(bool on, const char *&note) {
     note = "nvs-write-failed";
     return false;
   }
+  eapNrEnabledNvs = on;
   portENTER_CRITICAL(&eapNrStateMux);
   eapNrEnabled = on;
   eapNrArmedMs = 0;
@@ -300,6 +303,10 @@ static void feifanEapNrApplySessionState(bool enable, uint32_t now) {
   }
   portEXIT_CRITICAL(&eapNrStateMux);
   if (enable) feifanEapNrNotifyWake();
+}
+
+static bool feifanEapNrNvsSnapshot() {
+  return eapNrEnabledNvs;
 }
 
 // ── 唤醒黄金窗口抢帧让锁：前 5 秒发满前 10 帧期间让灯光/座椅任务让出 TX 屏障锁 ──

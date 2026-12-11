@@ -1,3 +1,15 @@
+# P4-CAN Universal v3.35.3 · Custom Fork — 2026-12-11（custom.11 / c11）
+
+安全修复与重构（审查 custom.1–custom.10 后）：
+
+- **滚轮换挡安全门限**（`scroll_gear_pure.h`、`feifan_super3can.h`）：由「车速 ≤ 8 km/h」改为「车速为 0 + 踩住刹车（`0x145` ESP_driverBrakeApply == 2）+ 挡位/车速/刹车数据 500 ms 内新鲜 + AP 未接管 + 滚轮动作 400 ms 内」。修复旧版在 D 挡停车或低速跟车时向下滚动调音量/跟车距离即切 R 挡的问题，以及 `0x257`/`0x118` 缓存无时间戳、断流后沿用旧值的问题。新增 `driverBrake` / `gearBlock` 诊断字段。
+- **EAP 本次临时不再泄漏进 NVS**（`eap_session_pure.h`、`vehicle_logic.h`、`lighting/lighting_runtime.h`）：新增会话覆盖层。旧版临时开启后再修改任意功能开关，会把 `banned`/`restore` 写入 NVS，重启后界面显示「每次上电自动」但实际只开了一半；同时修改其它设置会把临时 EAP 顺手关掉。服务模式直接操作底层开关前会先结束临时覆盖。
+- **脉冲喇叭默认关闭**，并补上车端 `0x3C2` MUX0 模板 1.5 s 新鲜度检查（与 MUX1 远光注入路径一致）。已保存过开关状态的用户保持原选择。
+- **0% 动能回收改发 raw=1**（上游 AP 驾驶策略 MINIMAL 实车验证值），旧 NVS 中保存的 0 自动迁移。
+- 页面：Kickdown 说明仅在舒适模式生效，PERFORMANCE 目标标注仅高性能版。
+- 清理：移除未使用的 `vcleftMux0FollowPending`、`LIGHTING_273_HORN_MASK`，P 挡判断改用常量。
+- 测试：新增 `tests/test_scroll_gear_host.cpp`（CI 已接入）；EAP 回归测试覆盖「临时模式 + 修改其它设置 + 重启」与「永久模式 + 手势临时关闭」。
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-08（amen.14）
 
 - 修复纯 AP 热点（未连接上游 Wi-Fi 中继时）下发默认网关与 DNS 导致手机无法同时使用 4G/5G 蜂窝网络上网的问题（`p4_network.h`、`p4_uplink.h`）：无外网路由时不下发 Router/DNS，仅在中继成功连通并启用 NAPT 后恢复下发。

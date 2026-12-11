@@ -88,7 +88,15 @@ static volatile uint8_t s3BurstCount = 0;    // 0x2B6 已发轮次（原工程 C
 static volatile uint8_t s3GearIdx = 0;       // 最近一条 0x229 的计数器
 static volatile uint8_t s3GearState = 0;     // 1=P 2=R 3=N 4=D（来自 0x118）
 static volatile uint8_t s3GearReq = 0;       // 1=向上滚(要 D) 2=向下滚(要 R)
-static volatile uint8_t s3SpeedKph = 0xFF;   // 0x257 byte3，原工程用 <=8 作安全门限
+static volatile uint32_t s3GearReqMs = 0;    // 滚轮动作时刻：超过 TTL 的旧动作作废
+static volatile uint32_t s3GearStateMs = 0;  // 0x118 最近刷新时刻（0=从未收到）
+static volatile uint8_t s3SpeedKph = 0xFF;   // 0x257 车速整数 km/h（仅用于页面显示）
+static volatile bool s3SpeedValid = false;
+static volatile int32_t s3SpeedCentiKph = 0; // 0x257 有符号车速 0.01 km/h
+static volatile uint32_t s3SpeedMs = 0;
+static volatile uint8_t s3DriverBrake = 0;   // 0x145 ESP_driverBrakeApply：2 = 已踩
+static volatile uint32_t s3BrakeMs = 0;
+static volatile uint8_t s3GearLastBlock = SCROLL_GEAR_BLOCK_NO_REQ; // 最近一次拒绝原因（诊断）
 static volatile uint32_t s3TxOk = 0, s3TxFail = 0;
 static volatile uint32_t s3LastGearTxMs = 0;
 
@@ -249,43 +257,47 @@ static void feifanS3Observe(uint8_t bus, uint16_t id, const uint8_t *d, uint8_t 
     const uint8_t req = s3GearReq;
     if (req == 0) return;
     const uint32_t now = (uint32_t)millis();
-    // 车速门限：优先用本模块缓存的 0x257，若未收到则回退读取全局权威车速（PARTY/CHASSIS）
-    uint8_t speedKph = s3SpeedKph;
-    if (speedKph == 0xFFu) {
-      portENTER_CRITICAL(&nagCtxMux);
-      const bool spValid = nagCtx.vehicleSpeedValid && (uint32_t)(now - nagCtx.lastVehicleSpeedMs) <= 1500u;
-      const uint16_t spRaw = nagCtx.vehicleSpeedRaw;
-      portEXIT_CRITICAL(&nagCtxMux);
-      if (spValid) {
-        const int32_t kph = nagPartySpeedKphX100Pure(spRaw) / 100;
-        speedKph = (uint8_t)(kph < 0 ? 0 : (kph > 250 ? 250 : kph));
-      }
-    }
-    if (speedKph > 8u) {
-      s3GearReq = 0;
-      return;
-    }
-    // 挡位：优先用本模块缓存的 0x118，若未知则回退读取全局权威挡位
-    uint8_t gearNow = s3GearState;
-    if (gearNow < 1u || gearNow > 4u) {
+    ScrollGearInputsPure in = {};
+    in.upDEnabled = s3GearUpDOn;
+    in.downREnabled = s3GearDownROn;
+    in.req = req;
+    in.reqMs = s3GearReqMs;
+    // 挡位：本模块 0x118 缓存；过期时回退全局 0x118（同样要求新鲜）
+    in.gear = s3GearState;
+    in.gearMs = s3GearStateMs;
+    if (!scrollGearFreshPure(in.gearMs, now, SCROLL_GEAR_FRESH_MS)) {
       portENTER_CRITICAL(&stateMux);
-      const uint8_t g118 = gear118Raw;
-      const uint32_t gMs = gear118Ms;
+      in.gear = gear118Raw;
+      in.gearMs = gear118Ms;
       portEXIT_CRITICAL(&stateMux);
-      if (gMs != 0u && (uint32_t)(now - gMs) <= 1500u && g118 >= 1u && g118 <= 4u) {
-        gearNow = g118;
-      }
     }
+    // 车速：本模块 0x257 缓存；过期时回退全局车速（同样要求新鲜）
+    in.speedValid = s3SpeedValid;
+    in.speedCentiKph = s3SpeedCentiKph;
+    in.speedMs = s3SpeedMs;
+    if (!in.speedValid || !scrollGearFreshPure(in.speedMs, now, SCROLL_GEAR_FRESH_MS)) {
+      portENTER_CRITICAL(&nagCtxMux);
+      in.speedValid = nagCtx.vehicleSpeedValid;
+      in.speedCentiKph = nagPartySpeedKphX100Pure(nagCtx.vehicleSpeedRaw);
+      in.speedMs = nagCtx.lastVehicleSpeedMs;
+      portEXIT_CRITICAL(&nagCtxMux);
+    }
+    // 刹车：仅认 0x145（与 SmartShift 同源），无回退
+    in.driverBrake = s3DriverBrake;
+    in.brakeMs = s3BrakeMs;
+    portENTER_CRITICAL(&stateMux);
+    in.apStateValid = dasAutopilotStateValid;
+    in.apManual = dasStateManualPure(dasAutopilotStateValid, dasAutopilotState4);
+    portEXIT_CRITICAL(&stateMux);
+
+    uint8_t decided = SCROLL_GEAR_TARGET_NONE;
+    const uint8_t block = scrollGearDecidePure(in, now, decided);
+    s3GearLastBlock = block;
+    if (block != SCROLL_GEAR_OK) { s3GearReq = 0; return; }  // 任一条件不满足：丢弃本次滚动
     if (s3LastGearTxMs && (uint32_t)(now - s3LastGearTxMs) < 400u) return;
-    gearshift::Target target = gearshift::Target::None;
-    // 两个方向完全独立受对应开关控制：
-    //   req == 1（右滚轮向上滚）且开启「滚轮向上切 D 档」→ P/R/N 切 D
-    //   req == 2（右滚轮向下滚）且开启「滚轮向下切 R 档」→ P/D/N 切 R
-    if (req == 1u && s3GearUpDOn) {
-      if (gearNow == 1u || gearNow == 2u || gearNow == 3u) target = gearshift::Target::Drive;
-    } else if (req == 2u && s3GearDownROn) {
-      if (gearNow == 1u || gearNow == 3u || gearNow == 4u) target = gearshift::Target::Reverse;
-    }
+    const gearshift::Target target = (decided == SCROLL_GEAR_TARGET_R)
+                                         ? gearshift::Target::Reverse
+                                         : gearshift::Target::Drive;
     if (target == gearshift::Target::None) { s3GearReq = 0; return; }
     if (id == 0x229 && n >= 3) {
       const uint8_t *payload = (target == gearshift::Target::Reverse) ? S3_GEAR_R[s3GearIdx] : S3_GEAR_D[s3GearIdx];
@@ -307,6 +319,15 @@ static void feifanS3Observe(uint8_t bus, uint16_t id, const uint8_t *d, uint8_t 
     if (bus != P4_CHASSIS || n < 3) return;
     const uint8_t raw = (uint8_t)((d[2] >> 5) & 0x07);
     s3GearState = (raw >= 1 && raw <= 4) ? raw : 0;
+    s3GearStateMs = (uint32_t)millis() | 1u;
+    return;
+  }
+
+  // 0x145 ESP_status：ESP_driverBrakeApply = bit29..30（d3 >> 5 & 3），2 = 已踩刹车
+  case 0x145: {
+    if (bus != P4_CHASSIS || n != 8) return;
+    s3DriverBrake = (uint8_t)((d[3] >> 5) & 0x03);
+    s3BrakeMs = (uint32_t)millis() | 1u;
     return;
   }
 
@@ -314,8 +335,11 @@ static void feifanS3Observe(uint8_t bus, uint16_t id, const uint8_t *d, uint8_t 
   case 0x257: {
     if (bus != P4_CHASSIS || n < 4) return;
     const uint16_t raw12 = (uint16_t)((d[1] >> 4) | ((uint16_t)d[2] << 4));
-    if (raw12 == 4095u) { s3SpeedKph = 0xFFu; return; }
+    s3SpeedMs = (uint32_t)millis() | 1u;
+    if (raw12 == 4095u) { s3SpeedKph = 0xFFu; s3SpeedValid = false; return; }
     const int32_t centiKph = ((int32_t)raw12 - 500) * 8;
+    s3SpeedCentiKph = centiKph;
+    s3SpeedValid = true;
     const int32_t absKph = (centiKph < 0 ? -centiKph : centiKph) / 100;
     s3SpeedKph = (uint8_t)(absKph > 250 ? 250 : absKph);
     return;
@@ -327,8 +351,8 @@ static void feifanS3Observe(uint8_t bus, uint16_t id, const uint8_t *d, uint8_t 
     if (!s3GearUpDOn && !s3GearDownROn) return;
     const uint8_t raw = d[3] & 0x3Fu;
     const int8_t ticks = (raw & 0x20u) ? (int8_t)((int8_t)raw - 64) : (int8_t)raw;
-    if (ticks > 0 && s3GearUpDOn) s3GearReq = 1;        // 右滚轮向上滚 → 请求 D 档
-    else if (ticks < 0 && s3GearDownROn) s3GearReq = 2; // 右滚轮向下滚 → 请求 R 档
+    if (ticks > 0 && s3GearUpDOn) { s3GearReq = SCROLL_GEAR_REQ_D; s3GearReqMs = (uint32_t)millis() | 1u; }
+    else if (ticks < 0 && s3GearDownROn) { s3GearReq = SCROLL_GEAR_REQ_R; s3GearReqMs = (uint32_t)millis() | 1u; }
     return;
   }
 
@@ -350,6 +374,8 @@ static String feifanS3ConfigJson() {
   j += ",\"q1h\":"; j += s3GearDownROn ? "true" : "false";
   j += ",\"gearState\":"; j += String((int)s3GearState);
   j += ",\"speedKph\":"; j += String((int)s3SpeedKph);
+  j += ",\"driverBrake\":"; j += String((int)s3DriverBrake);
+  j += ",\"gearBlock\":\""; j += scrollGearBlockNamePure(s3GearLastBlock); j += "\"";
   // 旧爆闪诊断位已随 feifan_strobe.h 移除；新灯光整页看 status.lighting /
   // /api/lighting/stats。这里保留同名字段避免老前端读取断裂，值指向新模块。
   j += ",\"strobeArm\":"; j += lightingStrobeGesture ? "true" : "false";

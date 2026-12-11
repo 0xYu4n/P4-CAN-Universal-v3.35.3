@@ -21,8 +21,8 @@ static void httpLightingStats(){
   const bool reverseHazard=lightingReverseHazard;
   const bool hardBrakeHazard=lightingHardBrakeHazard;
   const bool autoHazardActive=lightingState.autoHazardActive;
-  const bool tempEapActive=lightingTempEapActive||(bannedCar&&(tlsscRestoreEnabled||serviceSettingsRestoreSnapshot()));
-  const uint8_t eapMode=lightingCurrentEapModeLocked();
+  const bool tempEapActive=lightingEapActiveNow();
+  const uint8_t eapMode=lightingCurrentEapMode();
   const bool rearFogBurstActive=lightingState.rearFogBurstEdges>0u||(lightingPilotMode==4u&&lightingState.rearFogContinuousActive);
   const bool rearFogLampOn=lightingState.rearFogLampOn&&lightingAgeOkPure(now,lightingState.rearFogLampMs,2000u);
   const bool rearFogTemplateReady=lightingState.vcCtrl.valid;
@@ -190,8 +190,8 @@ static String lightingConfigJson(){
   const bool reverseHazard=lightingReverseHazard;
   const bool hardBrakeHazard=lightingHardBrakeHazard;
   const bool autoHazardActive=lightingState.autoHazardActive;
-  const bool tempEapActive=lightingTempEapActive||(bannedCar&&(tlsscRestoreEnabled||serviceSettingsRestoreSnapshot()));
-  const uint8_t eapMode=lightingCurrentEapModeLocked();
+  const bool tempEapActive=lightingEapActiveNow();
+  const uint8_t eapMode=lightingCurrentEapMode();
   const bool rearFogBurstActive=lightingState.rearFogBurstEdges>0u||(lightingPilotMode==4u&&lightingState.rearFogContinuousActive);
   const bool rearFogLampOn=lightingState.rearFogLampOn&&lightingAgeOkPure(now,lightingState.rearFogLampMs,2000u);
   const bool rearFogTemplateReady=lightingState.vcCtrl.valid;

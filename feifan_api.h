@@ -424,6 +424,7 @@ static void httpFeifanConfigPost() {
   if (id == "eapNr") {
     const bool want = (value == "1" || value == "true" || value == "on");
     const char *note = "applied";
+    lightingEapOverrideClear();  // 直接改底层开关：先结束本次临时 EAP 覆盖
     if (!feifanEapNrSet(want, note)) {
       feifanWritesFail++;
       feifanNoteLast(id, "failed");

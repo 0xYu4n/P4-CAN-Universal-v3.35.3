@@ -724,8 +724,6 @@ static constexpr uint8_t LIGHTING_273_D2 = 2u;
 // so the burst now edits byte2 only and passes byte0 through untouched.
 static constexpr uint8_t LIGHTING_273_D0 = 0u;
 static constexpr uint8_t LIGHTING_273_FRONT_FOG_MASK = 0x08u; // d0 bit3 UI_frontFogSwitch
-static constexpr uint8_t LIGHTING_273_D7 = 7u;
-static constexpr uint8_t LIGHTING_273_HORN_MASK = 0x20u; // d7 bit5 (Bit 61) UI_vehicleControl horn
 
 // 0x339 VCSEC_authentication: byte5 bit7 is the service-mode request.
 // TODO(verify): the task document described a constructed frame (d5 = 0x80 and
@@ -2012,6 +2010,7 @@ static inline bool lightingHornPulseStepPure(LightingHornPulsePure &s, bool enab
 //   - 切换成功自动通过 0x3E9 双闪反馈：开启闪 2 下，关闭闪 1 下
 // ---------------------------------------------------------------------------
 
+static constexpr uint8_t  LIGHTING_GEAR_P            = 1u;     // DI_gear: 1 = P
 static constexpr uint32_t LIGHTING_EAP_MAP_HOLD_MS   = 3000u;
 static constexpr uint32_t LIGHTING_EAP_BTN_STALE_MS  = 600u;
 static constexpr uint32_t LIGHTING_EAP_ACK_HALF_MS   = 250u;
