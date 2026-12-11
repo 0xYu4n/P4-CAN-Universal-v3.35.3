@@ -38,6 +38,10 @@ static void httpLightingStats(){
   const bool extHoldStrobe=lightingState.ext.holdStrobeActive;
   const bool corneringActive=lightingState.cornering.active;
   const uint32_t ok=lightingTxOk,fail=lightingTxFail;
+  const LightingHornDiagPure hd=lightingHornDiag;
+  const bool hornTemplateFresh=lightingState.vcleftMux0.valid&&lightingAgeOkPure(now,lightingState.vcleftMux0.ms,1500u);
+  const uint32_t hornTemplateAgeMs=lightingState.vcleftMux0.valid?(uint32_t)(now-lightingState.vcleftMux0.ms):0xFFFFFFFFu;
+  const bool hornPulseTesting=lightingState.hornPulseTestUntilMs!=0u;
   portEXIT_CRITICAL(&lightingSettingsMux);
   String json;JsonWriterArduino jw(json);jw.boolean("ok",true);jw.boolean("apForcedHighBeam",permission);
   jw.u32("dynamicBrakeMode",brakeMode);jw.boolean("running",running);jw.boolean("apActive",lightingApSnapshot(now));
@@ -51,6 +55,23 @@ static void httpLightingStats(){
   jw.boolean("hornActive",hornActive);
   jw.boolean("hornPulse",hornPulse);
   jw.boolean("hornPulseActive",hornPulseActive);
+  // 脉冲喇叭实车诊断（开机后累计）
+  jw.boolean("hornPulseTesting",hornPulseTesting);
+  jw.boolean("hornTemplateFresh",hornTemplateFresh);
+  jw.u32("hornTemplateAgeMs",hornTemplateAgeMs);
+  jw.u32("hornMux0Frames",hd.mux0Frames);jw.u32("hornPressedFrames",hd.pressedFrames);jw.u32("hornEchoFrames",hd.echoFrames);
+  jw.u32("hornGapLastMs",hd.lastGapMs);jw.u32("hornGapMinMs",hd.minGapMs);jw.u32("hornGapMaxMs",hd.maxGapMs);
+  jw.u32("hornPressEdges",hd.pressEdges);jw.u32("hornReleaseEdges",hd.releaseEdges);
+  jw.u32("hornHoldLastMs",hd.lastHoldMs);jw.u32("hornHoldMaxMs",hd.maxHoldMs);
+  jw.u32("hornStaleResets",hd.staleResets);
+  jw.u32("hornPulseStarts",hd.pulseStarts);jw.u32("hornPulseStops",hd.pulseStops);
+  jw.u32("hornPulseTxOk",hd.txOk);jw.u32("hornPulseTxFail",hd.txFail);jw.u32("hornPulseBlockedStale",hd.blockedStale);
+  {
+    char hex[2][17]={{0},{0}};
+    for(uint8_t k=0;k<2u&&k<hd.distinctCount;++k)
+      for(uint8_t i=0;i<8u;++i)snprintf(hex[k]+i*2,3,"%02X",hd.distinct[k][i]);
+    jw.string("hornMux0Latest",hex[0]);jw.string("hornMux0Previous",hex[1]);
+  }
   jw.boolean("reverseHazard",reverseHazard);
   jw.boolean("hardBrakeHazard",hardBrakeHazard);
   jw.boolean("autoHazardActive",autoHazardActive);
@@ -110,8 +131,9 @@ static void httpLightingUpdate(){
   const bool hasHardBrakeHazard=server.hasArg("hardBrakeHazard");
   const bool hasTempEap=server.hasArg("tempEap");
   const bool hasEapMode=server.hasArg("eapMode");
+  const bool hasHornPulseTest=server.hasArg("hornPulseTest");
   if(!hasAp&&!hasBrake&&!hasStrobeGesture&&!hasStrobeActive&&!hasPilotMode&&!hasRevFog&&!hasHornFlash&&!hasBurst&&
-     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog&&!hasFrontFogManual&&!hasHornPulse&&!hasRevHazard&&!hasHardBrakeHazard&&!hasTempEap&&!hasEapMode){
+     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog&&!hasFrontFogManual&&!hasHornPulse&&!hasRevHazard&&!hasHardBrakeHazard&&!hasTempEap&&!hasEapMode&&!hasHornPulseTest){
     server.send(400,"application/json","{\"error\":\"no-setting\"}");return;
   }
   if(hasAp&&!lightingHttpBool("apForcedHighBeam",permission)){server.send(400,"application/json","{\"error\":\"invalid-permission\"}");return;}
@@ -160,6 +182,11 @@ static void httpLightingUpdate(){
   }
   if(hasBurst&&burstReq&&!lightingTriggerRearFogBurst()){
     server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;
+  }
+  if(hasHornPulseTest){
+    const int r=lightingTriggerHornPulseTest();
+    if(r==-1){server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;}
+    if(r==-2){server.send(409,"application/json","{\"error\":\"horn-template-not-ready\"}");return;}
   }
   if(hasTempEap){
     bool tempEapReq=false;

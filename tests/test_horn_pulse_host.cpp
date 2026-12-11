@@ -1,4 +1,5 @@
 #include <cassert>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -80,6 +81,7 @@ struct JsonWriterArduino {
   JsonWriterArduino(String &) {}
   void boolean(const char *, bool) {}
   void u32(const char *, uint32_t) {}
+  void string(const char *, const char *) {}
   void finish() {}
 };
 bool httpBoolArg(const char *k, bool &out) {
@@ -176,6 +178,80 @@ int main() {
   sendStockHorn(false);
   lightingService();
   assert(sent.size() == afterCancel);
+
+  // ── 诊断：帧间隔 / 按住时长 / 脉冲启停统计 ──
+  {
+    LightingHornDiagPure d = {};
+    uint8_t a[8] = {0x00, 1, 2, 3, 4, 5, 6, 7}, b[8] = {0x04, 1, 2, 3, 4, 5, 6, 7};
+    lightingHornDiagObservePure(d, false, a, 1000);
+    lightingHornDiagObservePure(d, true, b, 1100);
+    lightingHornDiagObservePure(d, true, b, 1300);
+    lightingHornDiagObservePure(d, false, a, 3400);
+    assert(d.mux0Frames == 4 && d.pressedFrames == 2);
+    assert(d.minGapMs == 100 && d.maxGapMs == 2100 && d.lastGapMs == 2100);
+    assert(d.pressEdges == 1 && d.releaseEdges == 1 && d.lastHoldMs == 2300 && d.maxHoldMs == 2300);
+    assert(d.distinctCount == 2 && d.distinct[0][0] == 0x00 && d.distinct[1][0] == 0x04);
+    lightingHornDiagStepPure(d, true, false, false);
+    lightingHornDiagStepPure(d, false, false, true);
+    lightingHornDiagStepPure(d, false, false, false);
+    assert(d.staleResets == 1 && d.pulseStarts == 1 && d.pulseStops == 1);
+  }
+
+  // ── 复现推测的根因：车端 MUX0 帧间隔 > 600ms 时，长按 3 秒也不会启动脉冲 ──
+  {
+    lightingState = {};
+    lightingHornDiag = {};
+    lightingHornPulse = true;
+    sent.clear();
+    now = 50000;
+    sendStock273();
+    sendStockHorn(true);            // 按下
+    for (int i = 1; i <= 30; ++i) { // 按住 3 秒，期间每 100ms 跑服务，但车端帧每 1000ms 才来一帧
+      now = 50000u + static_cast<uint32_t>(i * 100);
+      if (i % 10 == 0) sendStockHorn(true);
+      lightingService();
+    }
+    now = 53100; sendStockHorn(false);  // 松开
+    lightingService();
+    assert(!lightingState.hornPulse.active);      // 现有逻辑下确实不触发
+    assert(lightingHornDiag.staleResets >= 1);    // 诊断能把原因暴露出来
+    assert(lightingHornDiag.pulseStarts == 0);
+    assert(lightingHornDiag.maxGapMs >= 1000);
+  }
+
+  // ── 网页「测试脉冲」：跳过长按识别，2 秒脉冲后自动释放 ──
+  {
+    lightingState = {};
+    lightingHornDiag = {};
+    lightingHornPulse = false;  // 即使开关关闭，测试按钮也可用
+    sent.clear();
+    now = 60000;
+    server.args = {{"hornPulseTest", "1"}};
+    httpLightingUpdate();
+    assert(server.status == 409);  // 未收到车端 MUX0 模板时拒绝
+    sendStock273();
+    sendStockHorn(false);
+    httpLightingUpdate();
+    assert(server.status == 200 && lightingState.hornPulse.active && lightingState.hornPulseTestUntilMs != 0u);
+    bool sawOn = false, sawOff = false;
+    for (int i = 1; i <= 19; ++i) {
+      now = 60000u + static_cast<uint32_t>(i * 100);
+      if (i % 2 == 0) sendStockHorn(false);  // 车端每 200ms 一帧，模板保持新鲜
+      lightingService();
+      assert(lightingState.hornPulse.active);
+      const bool on = (sent.back().data[0] & LIGHTING_3C2_HORN_MASK) != 0u;
+      sawOn = sawOn || on; sawOff = sawOff || !on;
+    }
+    assert(sawOn && sawOff);  // 确实在 响/停 之间切换
+    now = 62010;
+    sendStockHorn(false);
+    lightingService();
+    assert(!lightingState.hornPulse.active && lightingState.hornPulseTestUntilMs == 0u);
+    assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0u);  // 释放帧
+    assert(lightingHornDiag.pulseStarts == 1 && lightingHornDiag.pulseStops == 1 && lightingHornDiag.txOk > 0);
+    lightingState = {};
+    sent.clear();
+  }
 
   // Web API 与 NVS 持久化测试
   server.args = {{"hornPulse", "0"}};

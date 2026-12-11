@@ -2005,6 +2005,73 @@ static inline bool lightingHornPulseStepPure(LightingHornPulsePure &s, bool enab
 }
 
 // ---------------------------------------------------------------------------
+// 脉冲喇叭实车诊断（只读统计，不影响任何发帧决策）
+//   用于定位「长按 2 秒松手后不触发」：车端 0x3C2 MUX0 帧的真实节奏、
+//   是否读到喇叭位、测得的按住时长、超时清零次数、脉冲启动与发帧结果。
+// ---------------------------------------------------------------------------
+static constexpr uint32_t LIGHTING_HORN_PULSE_TEST_MS = 2000u;
+
+struct LightingHornDiagPure {
+  uint32_t mux0Frames;     // 车端 MUX0 帧（不含本机回显）
+  uint32_t pressedFrames;  // 其中喇叭位 = 1 的帧
+  uint32_t echoFrames;     // 识别为本机回显而跳过的帧
+  uint32_t lastFrameMs;
+  uint32_t lastGapMs, minGapMs, maxGapMs;  // 相邻车端 MUX0 帧间隔
+  uint32_t pressEdges, releaseEdges;
+  uint32_t pressStartMs, lastHoldMs, maxHoldMs;  // 按下沿 -> 松开沿 实测时长
+  bool lastPressed;
+  uint32_t staleResets;    // 因 MUX0 断流 >= LIGHTING_HORN_STALE_MS 被判为松手的次数
+  uint32_t pulseStarts, pulseStops;
+  bool lastActive;
+  uint32_t txOk, txFail, blockedStale;
+  uint8_t distinct[2][8];  // 最近两种不同的 MUX0 载荷（[0] 最新）
+  uint8_t distinctCount;
+};
+
+static inline void lightingHornDiagObservePure(LightingHornDiagPure &d, bool pressed,
+                                               const uint8_t data[8], uint32_t nowMs) {
+  const uint32_t stamp = nowMs ? nowMs : 1u;
+  if (d.lastFrameMs != 0u) {
+    const uint32_t gap = (uint32_t)(stamp - d.lastFrameMs);
+    d.lastGapMs = gap;
+    if (d.minGapMs == 0u || gap < d.minGapMs) d.minGapMs = gap;
+    if (gap > d.maxGapMs) d.maxGapMs = gap;
+  }
+  d.lastFrameMs = stamp;
+  d.mux0Frames++;
+  if (pressed) d.pressedFrames++;
+  if (pressed && !d.lastPressed) {
+    d.pressEdges++;
+    d.pressStartMs = stamp;
+  } else if (!pressed && d.lastPressed) {
+    d.releaseEdges++;
+    if (d.pressStartMs != 0u) {
+      d.lastHoldMs = (uint32_t)(stamp - d.pressStartMs);
+      if (d.lastHoldMs > d.maxHoldMs) d.maxHoldMs = d.lastHoldMs;
+    }
+    d.pressStartMs = 0u;
+  }
+  d.lastPressed = pressed;
+  if (data != nullptr) {
+    bool same = d.distinctCount > 0u;
+    for (uint8_t i = 0; same && i < 8u; ++i) same = (d.distinct[0][i] == data[i]);
+    if (!same) {
+      for (uint8_t i = 0; i < 8u; ++i) { d.distinct[1][i] = d.distinct[0][i]; d.distinct[0][i] = data[i]; }
+      if (d.distinctCount < 2u) d.distinctCount++;
+    }
+  }
+}
+
+// 每个服务周期调用：统计状态机的超时清零与脉冲启停沿。
+static inline void lightingHornDiagStepPure(LightingHornDiagPure &d, bool wasPressed,
+                                            bool pressedNow, bool activeNow) {
+  if (wasPressed && !pressedNow) d.staleResets++;
+  if (activeNow && !d.lastActive) d.pulseStarts++;
+  if (!activeNow && d.lastActive) d.pulseStops++;
+  d.lastActive = activeNow;
+}
+
+// ---------------------------------------------------------------------------
 // P 挡长按主驾顶棚照明灯（0x3E2 byte1 bit6）3 秒切换「本次行程临时 EAP」
 //   - 仅在 P 挡生效，行驶中绝不误触；不写 NVS，休眠断电自动恢复关闭
 //   - 切换成功自动通过 0x3E9 双闪反馈：开启闪 2 下，关闭闪 1 下

@@ -55,6 +55,7 @@ struct LightingRuntime {
   bool corneringFollowPending=false, corneringAsserted=false;
   bool frontFogStrobeAsserted=false, frontFogStrobeSent=false;
   uint32_t lastBodyAttempt=0, lastStalkAttempt=0, lastVcleftAttempt=0, lastVcleftMux0Attempt=0, strobeConflicts=0;
+  uint32_t hornPulseTestUntilMs=0; // 网页「测试脉冲」：跳过长按识别直接脉冲 2 秒
   uint8_t stalkEchoRing[6][4]={};
   uint32_t stalkEchoMs[6]={};
   uint8_t stalkEchoHead=0;
@@ -74,6 +75,8 @@ static bool lightingFrontFogFollowStrobe=false;
 static bool lightingCorneringFog=false;
 static bool lightingFrontFogManual=false;
 static bool lightingHornPulse=false; // 默认关闭：长按喇叭 2 秒是常见的正常警示动作
+// 脉冲喇叭实车诊断：独立于 lightingState，不随 CAN epoch 重置，开机后累计。
+static LightingHornDiagPure lightingHornDiag={};
 static bool lightingReverseHazard=false;
 static bool lightingHardBrakeHazard=false;
 static uint32_t lightingTxOk=0,lightingTxFail=0;
@@ -220,6 +223,24 @@ static bool lightingTriggerRearFogBurst(){
   portEXIT_CRITICAL(&lightingSettingsMux);
   return true;
 }
+// 网页「测试脉冲」：跳过长按识别，直接按 100ms 响 / 120ms 停 脉冲 2 秒。
+// 返回 0=已开始，-1=当前车型 BODY 只听，-2=尚未收到车端 0x3C2 MUX0 模板。
+static int lightingTriggerHornPulseTest(){
+  if(!P4_LIGHTING_BODY_TX_SUPPORTED())return -1;
+  const uint32_t now=millis();
+  const uint32_t stamp=now?now:1u;
+  portENTER_CRITICAL(&lightingSettingsMux);
+  if(!lightingState.vcleftMux0.valid||!lightingAgeOkPure(now,lightingState.vcleftMux0.ms,1500u)){
+    portEXIT_CRITICAL(&lightingSettingsMux);return -2;
+  }
+  auto &hp=lightingState.hornPulse;
+  hp.active=true;hp.level=true;hp.armedForRelease=false;hp.releaseNeeded=false;
+  hp.activeStartMs=stamp;hp.lastEdgeMs=stamp;
+  const uint32_t until=now+LIGHTING_HORN_PULSE_TEST_MS;
+  lightingState.hornPulseTestUntilMs=until?until:1u;
+  portEXIT_CRITICAL(&lightingSettingsMux);
+  return 0;
+}
 // ── EAP 三挡模式（关闭 / 本次临时 / 每次上电）────────────────────
 // 运行态是否生效：与 0x331 echo / 免重启补发的前提一致。
 static bool lightingEapActiveNow(){
@@ -363,10 +384,12 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
             memcmp(data,s.vcleftMux0.last,8)==0;
         if(vcMux0Echo){
           s.vcleftMux0EchoPending=false;
+          lightingHornDiag.echoFrames++;
         }else if(hornMux0){
           s.vcleftMux0.valid=true;s.vcleftMux0.ms=ms;s.vcleftMux0.dlc=8;memcpy(s.vcleftMux0.data,data,8);
+          lightingHornDiagObservePure(lightingHornDiag,hornPressed,data,ms);
           lightingHornFlashObservePure(s.horn,lightingHornFlash,hornPressed,true,ms);
-          lightingHornPulseObservePure(s.hornPulse,lightingHornPulse,hornPressed,true,ms);
+          lightingHornPulseObservePure(s.hornPulse,lightingHornPulse||s.hornPulseTestUntilMs!=0u,hornPressed,true,ms);
         }
         bool hbMux1=false;
         const bool hbPressedRaw=lightingVcleftHighBeamBtnPure(data,dlc,hbMux1);
@@ -696,8 +719,15 @@ static void lightingService(){
     }
 
     // B3) 0x3C2 VCLEFT_switchStatus MUX0 Byte 0 Bit 2 脉冲喇叭注入（长按 2 秒松手开启，再按取消）
-    const bool hornPulseLevel=lightingHornPulseStepPure(s.hornPulse,lightingHornPulse,now);
+    if(s.hornPulseTestUntilMs!=0u&&(int32_t)(now-s.hornPulseTestUntilMs)>=0){
+      s.hornPulseTestUntilMs=0u;
+      if(s.hornPulse.active){s.hornPulse.active=false;s.hornPulse.level=false;s.hornPulse.activeStartMs=0u;s.hornPulse.releaseNeeded=true;}
+    }
+    const bool hornWasPressed=s.hornPulse.pressed;
+    const bool hornPulseLevel=lightingHornPulseStepPure(s.hornPulse,lightingHornPulse||s.hornPulseTestUntilMs!=0u,now);
     const bool hornPulseActive=s.hornPulse.active;
+    lightingHornDiagStepPure(lightingHornDiag,hornWasPressed,s.hornPulse.pressed,hornPulseActive);
+    if(hornPulseActive&&!(s.vcleftMux0.valid&&lightingAgeOkPure(now,s.vcleftMux0.ms,1500u)))lightingHornDiag.blockedStale++;
     const bool hornPulseRelease=(!hornPulseActive&&(s.hornPulse.releaseNeeded||s.vcleftMux0Sent));
     if(s.vcleftMux0.valid&&lightingAgeOkPure(now,s.vcleftMux0.ms,1500u)&&(hornPulseActive||hornPulseRelease)){
       const bool wantHornOn=hornPulseActive?hornPulseLevel:false;
@@ -884,7 +914,8 @@ static void lightingService(){
       s.vcleftMux0EchoPending=true;
       s.vcleftMux0Sent=vcleftMux0NextSent;s.lastVcleftMux0Level=vcleftMux0NextLevel;
       if(vcleftMux0RelStep)s.hornPulse.releaseNeeded=false;
-    }else lightingTxFail++;
+      lightingHornDiag.txOk++;
+    }else{lightingTxFail++;lightingHornDiag.txFail++;}
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
   if(sendStalk){
