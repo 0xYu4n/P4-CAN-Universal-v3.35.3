@@ -82,7 +82,7 @@
 #include "feifan_battery.h"   // BMS 只读解析（首页电池卡数据源）
 #include "feifan_body_state.h" // 车身门盖/转向角/CAN胎压只读解析
 
-#define FW_VERSION "v3.35.3-amen.19"
+#define FW_VERSION "v3.35.3-stable.1"
 
 #include "continuous_ap_fsm_pure.h"
 #include "p4can_core_state.h"

@@ -1,3 +1,10 @@
+# P4-CAN Universal v3.35.3 · 正式版 — 2026-12-11（stable.1）
+
+- 正式通道（`main`）的第一个版本。固件行为与 amen.19 完全一致：`automatic_shift/` 仍是 a1178aa 的回退版本（无手动换挡抑制、无 D↔R 回中前置、`driveReverseConfirmDeg` 默认 30°）。本版只改版本号与发布形态：`FW_VERSION` = `v3.35.3-stable.1`。
+- 发布形态改为「一份 OTA + 两套全片包」：`...-OTA.bin` 1,923,504 B，网页上传，16 MB / 32 MB 板通用；`...-FULL-16M.bin` 16,777,216 B（bootloader 头声明 16 MB，分区表边界 0x1000000）；`...-FULL-32M.bin` 33,554,432 B（声明 32 MB）。两套全片包共用同一条 `app3M_fat9M_16MB` 分区布局，所以 OTA 只需一份。
+- 明确 ESP32-P4 + C6 与 ESP32-P4 + C5 共用同一份固件：主机侧 esp_hosted 对两种从机没有功能分支，唯一差异是 `sdio_reg.h` 里 C6/C5/C61 共用同一组 SDIO 中断号定义，以及从机 OTA 的芯片 ID（本固件不做主机给从机刷固件）。因此只要从机模组预烧了与主机 2.12.13 协议匹配的 esp_hosted 从机固件、SDIO 走 18/19/14–17/54 布局，两种从机都能跑。`HOSTED_C6_BOOT(6)` 只被当作输入脚（`pinMode(6, INPUT)`），C5 板上无副作用。
+- 通道约定：`main` = 正式版（`v3.35.3-stable.N`，Release 标 Latest）；`amen` = 测试版（`v3.35.3-amen.N`，Release 标 pre-release）。
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-11（amen.19）
 
 - 自动换挡整体回退到 amen.17 的行为（`automatic_shift/gear_hint_v12_live_pure.h`、`gear_shift_pure.h`、`gear_shift_runtime.h`、`gear_shift_web.h` 全部还原为 a1178aa 的版本）：撤销手动换挡后的 20 秒屏蔽、撤销 D↔R 的「先回中央 ±5°」前置条件、`driveReverseConfirmDeg` 默认值回到 30°，拒绝原因与 `STEERING_REARM_REQUIRED` 一并移除，`/api/smartshift/stats` 不再输出 `manualShiftHold` / `manualShiftRemainMs` / `manualShiftCount`。
