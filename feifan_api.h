@@ -511,7 +511,9 @@ static void httpFeifanConfigPost() {
     js += value;
     js += "\",\"effect\":\"applied\",\"pending\":false,\"note\":\"";
     js += note;
-    js += "\",\"via\":\"p4-super3can\",\"sessionOnly\":true}";
+    const bool persisted = (s3 == FF_S3_GEAR_D || s3 == FF_S3_GEAR_R);
+    js += "\",\"via\":\"p4-super3can\",";
+    js += persisted ? "\"persistent\":true}" : "\"sessionOnly\":true}";
     server.send(200, "application/json", js);
     return;
   }

@@ -302,6 +302,16 @@ static void feifanEapNrApplySessionState(bool enable, uint32_t now) {
   if (enable) feifanEapNrNotifyWake();
 }
 
+// ── 唤醒黄金窗口抢帧让锁：前 5 秒发满前 10 帧期间让灯光/座椅任务让出 TX 屏障锁 ──
+static bool feifanEapNrPriorityYield(uint32_t now) {
+  if (!eapNrEnabled || !bannedCar || !tlsscRestoreEnabled || !eapNrFrameValid) return false;
+  const uint32_t armed = eapNrArmedMs;
+  if (armed == 0u || eapNrBurst >= 10u) return false;
+  if (eapNrStockMs && eapNrLastEchoOk &&
+      (uint32_t)(now - eapNrStockMs) < FEIFAN_EAP_NR_STOCK_FRESH_MS) return false;
+  return (uint32_t)(now - armed) < FEIFAN_EAP_NR_WAKE_FAST_MS;
+}
+
 // ── 租约模式开关：同样落 NVS，切回来立刻生效 ──────────────────
 // 只切节奏和窗口，不动开关本体、不动缓存帧。切换时把窗口状态清零，
 // 让新节奏从一张干净的新租约开始，不继承旧模式剩下的 burst。

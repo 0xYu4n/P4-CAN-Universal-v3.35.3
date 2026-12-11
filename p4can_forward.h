@@ -258,7 +258,12 @@ static bool featureCfgSave();
 static bool featureCfgPersistLab(bool enabled);
 static bool feifanEapNrSet(bool on, const char *&note);
 static void feifanEapNrApplySessionState(bool enable, uint32_t now);
+static bool feifanEapNrPriorityYield(uint32_t now);
+static void feifanS3Load();
 static void lightingSyncEapStateFromPersisted();
+#ifndef P4_TLSSC_NR_PRIORITY_YIELD
+#define P4_TLSSC_NR_PRIORITY_YIELD(nowMs) feifanEapNrPriorityYield(nowMs)
+#endif
 static bool countryOverrideSetLabEnabledWithBarrier(bool enabled, bool persist = false);
 static bool isaSuppressionControlSnapshot();
 static void isaSuppressionControlSnapshot(bool &enabledOut,

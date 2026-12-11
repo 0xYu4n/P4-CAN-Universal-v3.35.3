@@ -31,12 +31,17 @@ enum FfS3Kind : uint8_t {
   FF_S3_OFFROAD,   // q1d 越野模式      0x2B6 60 00 00
   FF_S3_ESPOFF,    // q1e 关闭 ESP/漂移 0x2B6 46 00 00
   FF_S3_BOOST,     // q1f 动力狂暴      0x334 byte0 = 0xFF
-  FF_S3_GEAR       // q1g 滚轮换挡      0x229 + S3_GEAR_*[]
+  FF_S3_GEAR_D,    // q1g 滚轮向上切 D  0x229/0x678（右滚轮向上 ticks > 0）
+  FF_S3_GEAR_R     // q1h 滚轮向下切 R  0x229/0x678（右滚轮向下 ticks < 0）
 };
 
 static const char *FEIFAN_S3_IDS[] = {
-    "q1a", "q1b", "q1c", "q1d", "q1e", "q1f", "q1g"};
-static const uint8_t FEIFAN_S3_COUNT = 7;
+    "q1a", "q1b", "q1c", "q1d", "q1e", "q1f", "q1g", "q1h"};
+static const uint8_t FEIFAN_S3_COUNT = 8;
+
+#define FEIFAN_S3_NVS_NS       "feifan"
+#define FEIFAN_S3_KEY_GEAR_D   "s3GearD"
+#define FEIFAN_S3_KEY_GEAR_R   "s3GearR"
 
 static uint8_t feifanS3KindFor(const char *id) {
   if (!id) return FF_S3_NONE;
@@ -76,20 +81,37 @@ static const uint8_t S3_GEAR_P[16][3] = {
 static volatile bool s3OffroadOn = false;
 static volatile bool s3EspOffOn = false;
 static volatile bool s3BoostOn = false;
-static volatile bool s3GearOn = false;
+static volatile bool s3GearUpDOn = false;    // q1g：右滚轮向上滚切 D 档（持久化）
+static volatile bool s3GearDownROn = false;  // q1h：右滚轮向下滚切 R 档（持久化）
 
 static volatile uint8_t s3BurstCount = 0;    // 0x2B6 已发轮次（原工程 CANESP，上限 3）
 static volatile uint8_t s3GearIdx = 0;       // 最近一条 0x229 的计数器
 static volatile uint8_t s3GearState = 0;     // 1=P 2=R 3=N 4=D（来自 0x118）
-static volatile uint8_t s3GearReq = 0;       // 1=上拨(要 R) 2=下拨(要 D)
+static volatile uint8_t s3GearReq = 0;       // 1=向上滚(要 D) 2=向下滚(要 R)
 static volatile uint8_t s3SpeedKph = 0xFF;   // 0x257 byte3，原工程用 <=8 作安全门限
 static volatile uint32_t s3TxOk = 0, s3TxFail = 0;
 static volatile uint32_t s3LastGearTxMs = 0;
 
+static void feifanS3Load() {
+  Preferences p;
+  if (!p.begin(FEIFAN_S3_NVS_NS, true)) return;
+  s3GearUpDOn = p.getBool(FEIFAN_S3_KEY_GEAR_D, false);
+  s3GearDownROn = p.getBool(FEIFAN_S3_KEY_GEAR_R, false);
+  p.end();
+}
+
+static bool feifanS3PersistGear(const char *key, bool on) {
+  Preferences p;
+  if (!p.begin(FEIFAN_S3_NVS_NS, false)) return false;
+  const size_t n = p.putBool(key, on);
+  p.end();
+  return n > 0;
+}
+
 // 爆闪 / 强制远光已迁到 feifan_strobe.h（走 BODY 路，作者 v3.35.6 算法），
 // 这里只剩真正读「B 路 stock 帧」的几项。
 static bool feifanS3AnyOn() {
-  return s3OffroadOn || s3EspOffOn || s3BoostOn || s3GearOn;
+  return s3OffroadOn || s3EspOffOn || s3BoostOn || s3GearUpDOn || s3GearDownROn;
 }
 
 static bool feifanS3Snap(uint8_t kind) {
@@ -99,7 +121,8 @@ static bool feifanS3Snap(uint8_t kind) {
   case FF_S3_OFFROAD: return s3OffroadOn;
   case FF_S3_ESPOFF: return s3EspOffOn;
   case FF_S3_BOOST: return s3BoostOn;
-  case FF_S3_GEAR: return s3GearOn;
+  case FF_S3_GEAR_D: return s3GearUpDOn;
+  case FF_S3_GEAR_R: return s3GearDownROn;
   default: return false;
   }
 }
@@ -164,10 +187,23 @@ static bool feifanS3Set(uint8_t kind, bool on, const char *&note) {
   case FF_S3_BOOST:
     s3BoostOn = on;
     return true;
-  case FF_S3_GEAR:
-    s3GearOn = on;
-    s3GearReq = 0;
-    if (!on) note = "applied";
+  case FF_S3_GEAR_D:
+    if (!feifanS3PersistGear(FEIFAN_S3_KEY_GEAR_D, on)) {
+      note = "nvs-write-failed";
+      return false;
+    }
+    s3GearUpDOn = on;
+    if (!on && s3GearReq == 1) s3GearReq = 0;
+    note = "stored-nvs";
+    return true;
+  case FF_S3_GEAR_R:
+    if (!feifanS3PersistGear(FEIFAN_S3_KEY_GEAR_R, on)) {
+      note = "nvs-write-failed";
+      return false;
+    }
+    s3GearDownROn = on;
+    if (!on && s3GearReq == 2) s3GearReq = 0;
+    note = "stored-nvs";
     return true;
   default:
     return false;
@@ -209,21 +245,47 @@ static void feifanS3Observe(uint8_t bus, uint16_t id, const uint8_t *d, uint8_t 
   case 0x678: {
     if (bus != P4_BODY) return;
     if (id == 0x229 && n >= 3) s3GearIdx = (uint8_t)(d[1] & 0x0F);
-    if (!s3GearOn) return;
+    if (!s3GearUpDOn && !s3GearDownROn) return;
     const uint8_t req = s3GearReq;
     if (req == 0) return;
-    if (s3SpeedKph > 8) {
+    const uint32_t now = (uint32_t)millis();
+    // 车速门限：优先用本模块缓存的 0x257，若未收到则回退读取全局权威车速（PARTY/CHASSIS）
+    uint8_t speedKph = s3SpeedKph;
+    if (speedKph == 0xFFu) {
+      portENTER_CRITICAL(&nagCtxMux);
+      const bool spValid = nagCtx.vehicleSpeedValid && (uint32_t)(now - nagCtx.lastVehicleSpeedMs) <= 1500u;
+      const uint16_t spRaw = nagCtx.vehicleSpeedRaw;
+      portEXIT_CRITICAL(&nagCtxMux);
+      if (spValid) {
+        const int32_t kph = nagPartySpeedKphX100Pure(spRaw) / 100;
+        speedKph = (uint8_t)(kph < 0 ? 0 : (kph > 250 ? 250 : kph));
+      }
+    }
+    if (speedKph > 8u) {
       s3GearReq = 0;
       return;
     }
-    const uint32_t now = (uint32_t)millis();
+    // 挡位：优先用本模块缓存的 0x118，若未知则回退读取全局权威挡位
+    uint8_t gearNow = s3GearState;
+    if (gearNow < 1u || gearNow > 4u) {
+      portENTER_CRITICAL(&stateMux);
+      const uint8_t g118 = gear118Raw;
+      const uint32_t gMs = gear118Ms;
+      portEXIT_CRITICAL(&stateMux);
+      if (gMs != 0u && (uint32_t)(now - gMs) <= 1500u && g118 >= 1u && g118 <= 4u) {
+        gearNow = g118;
+      }
+    }
     if (s3LastGearTxMs && (uint32_t)(now - s3LastGearTxMs) < 400u) return;
     gearshift::Target target = gearshift::Target::None;
-    if (s3GearState == 1 && req == 1) target = gearshift::Target::Reverse;       // P 上拨 → R
-    else if (s3GearState == 1 && req == 2) target = gearshift::Target::Drive;  // P 下拨 → D
-    else if (s3GearState == 4 && req == 1) target = gearshift::Target::Reverse;  // D 上拨 → R
-    else if (s3GearState == 2) target = gearshift::Target::Drive;              // R → D
-    else if (s3GearState == 3) target = gearshift::Target::Drive;              // N → D
+    // 两个方向完全独立受对应开关控制：
+    //   req == 1（右滚轮向上滚）且开启「滚轮向上切 D 档」→ P/R/N 切 D
+    //   req == 2（右滚轮向下滚）且开启「滚轮向下切 R 档」→ P/D/N 切 R
+    if (req == 1u && s3GearUpDOn) {
+      if (gearNow == 1u || gearNow == 2u || gearNow == 3u) target = gearshift::Target::Drive;
+    } else if (req == 2u && s3GearDownROn) {
+      if (gearNow == 1u || gearNow == 3u || gearNow == 4u) target = gearshift::Target::Reverse;
+    }
     if (target == gearshift::Target::None) { s3GearReq = 0; return; }
     if (id == 0x229 && n >= 3) {
       const uint8_t *payload = (target == gearshift::Target::Reverse) ? S3_GEAR_R[s3GearIdx] : S3_GEAR_D[s3GearIdx];
@@ -262,11 +324,11 @@ static void feifanS3Observe(uint8_t bus, uint16_t id, const uint8_t *d, uint8_t 
   // 0x3C2 VCLEFT_switchStatus mux1：在 BODY 总线上，右滚轮滚动量（6-bit signed，byte3 低 6 位）
   case 0x3C2: {
     if (bus != P4_BODY || n < 8 || (d[0] & 0x03) != 0x01) return;
-    if (!s3GearOn) return;
+    if (!s3GearUpDOn && !s3GearDownROn) return;
     const uint8_t raw = d[3] & 0x3Fu;
     const int8_t ticks = (raw & 0x20u) ? (int8_t)((int8_t)raw - 64) : (int8_t)raw;
-    if (ticks > 0) s3GearReq = 1;       // 上拨
-    else if (ticks < 0) s3GearReq = 2;  // 下拨
+    if (ticks > 0 && s3GearUpDOn) s3GearReq = 1;        // 右滚轮向上滚 → 请求 D 档
+    else if (ticks < 0 && s3GearDownROn) s3GearReq = 2; // 右滚轮向下滚 → 请求 R 档
     return;
   }
 
@@ -284,7 +346,8 @@ static String feifanS3ConfigJson() {
   j += ",\"q1d\":"; j += s3OffroadOn ? "true" : "false";
   j += ",\"q1e\":"; j += s3EspOffOn ? "true" : "false";
   j += ",\"q1f\":"; j += s3BoostOn ? "true" : "false";
-  j += ",\"q1g\":"; j += s3GearOn ? "true" : "false";
+  j += ",\"q1g\":"; j += s3GearUpDOn ? "true" : "false";
+  j += ",\"q1h\":"; j += s3GearDownROn ? "true" : "false";
   j += ",\"gearState\":"; j += String((int)s3GearState);
   j += ",\"speedKph\":"; j += String((int)s3SpeedKph);
   // 旧爆闪诊断位已随 feifan_strobe.h 移除；新灯光整页看 status.lighting /
