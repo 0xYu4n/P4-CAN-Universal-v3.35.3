@@ -1,8 +1,16 @@
 #pragma once
 static portMUX_TYPE serviceSettingsMux=portMUX_INITIALIZER_UNLOCKED;
-static bool chinaRestoreEnabled=false;
+static volatile bool chinaRestoreEnabled=false;
 static uint32_t chinaRestoreTxOk=0,chinaRestoreTxFail=0;
 static void serviceSettingsLoad(){Preferences p;if(p.begin("features",true)){chinaRestoreEnabled=p.getBool("chinaRestore",false);p.end();}}
+static inline bool serviceSettingsRestoreSnapshot(){
+  return chinaRestoreEnabled;
+}
+static void serviceSettingsSetRestoreMemoryOnly(bool enabled){
+  portENTER_CRITICAL(&serviceSettingsMux);
+  chinaRestoreEnabled=enabled;
+  portEXIT_CRITICAL(&serviceSettingsMux);
+}
 static bool serviceSettingsSetRestore(bool enabled){
   if(!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
   Preferences p;bool saved=false;

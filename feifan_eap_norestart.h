@@ -278,6 +278,30 @@ static bool feifanEapNrSet(bool on, const char *&note) {
   return true;
 }
 
+// ── 会话级内存态启停：不写 NVS，供临时 EAP 模式与立即停发使用 ────
+static void feifanEapNrApplySessionState(bool enable, uint32_t now) {
+  portENTER_CRITICAL(&eapNrStateMux);
+  eapNrEnabled = enable;
+  if (enable) {
+    eapNrArmedMs = now ? now : 1u;
+    eapNrBurst = 0;
+    eapNrLastReplayMs = 0;
+    eapNrGateRetryMs = 0;
+    eapNrRearms = 0;
+    eapNrCycleStartMs = eapNrArmedMs;
+    eapNrLeaseRenew = 0;
+    eapNrCycleFrames = 0;
+    eapNrLastEchoOk = false;
+  } else {
+    eapNrArmedMs = 0;
+    eapNrBurst = 0;
+    eapNrLastReplayMs = 0;
+    eapNrGateRetryMs = 0;
+  }
+  portEXIT_CRITICAL(&eapNrStateMux);
+  if (enable) feifanEapNrNotifyWake();
+}
+
 // ── 租约模式开关：同样落 NVS，切回来立刻生效 ──────────────────
 // 只切节奏和窗口，不动开关本体、不动缓存帧。切换时把窗口状态清零，
 // 让新节奏从一张干净的新租约开始，不继承旧模式剩下的 burst。

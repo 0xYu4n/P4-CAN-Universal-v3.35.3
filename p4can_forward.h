@@ -256,6 +256,9 @@ static void injectTLSSC(const twai_message_t &src, uint32_t receivedMs);
 static void featureCfgLoad();
 static bool featureCfgSave();
 static bool featureCfgPersistLab(bool enabled);
+static bool feifanEapNrSet(bool on, const char *&note);
+static void feifanEapNrApplySessionState(bool enable, uint32_t now);
+static void lightingSyncEapStateFromPersisted();
 static bool countryOverrideSetLabEnabledWithBarrier(bool enabled, bool persist = false);
 static bool isaSuppressionControlSnapshot();
 static void isaSuppressionControlSnapshot(bool &enabledOut,

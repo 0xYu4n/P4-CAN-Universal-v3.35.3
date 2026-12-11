@@ -61,6 +61,19 @@ struct Preferences {
   void end() {}
 };
 
+volatile bool bannedCar = false;
+volatile bool tlsscRestoreEnabled = false;
+volatile bool chinaRestoreEnabled = false;
+struct FeatureCfgSnapshot { bool banned = false; bool restore = false; };
+FeatureCfgSnapshot featureCfgRuntimeSnapshot() { return {bannedCar, tlsscRestoreEnabled}; }
+bool featureCfgPersistCandidate(const FeatureCfgSnapshot &) { return writeOk; }
+void featureCfgRuntimeRestore(const FeatureCfgSnapshot &v) { bannedCar = v.banned; tlsscRestoreEnabled = v.restore; }
+bool serviceSettingsRestoreSnapshot() { return chinaRestoreEnabled; }
+void serviceSettingsSetRestoreMemoryOnly(bool enabled) { chinaRestoreEnabled = enabled; }
+bool serviceSettingsSetRestore(bool enabled) { if (!writeOk) return false; chinaRestoreEnabled = enabled; return true; }
+bool feifanEapNrSet(bool, const char *&note) { note = "applied"; return writeOk; }
+void feifanEapNrApplySessionState(bool, uint32_t) {}
+
 #include "runtime_gate_pure.h"
 #include "lighting/lighting_runtime.h"
 
