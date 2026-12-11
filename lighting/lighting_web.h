@@ -25,6 +25,7 @@ static void httpLightingStats(){
 #ifdef FEIFAN_EAP_NR_NS
   tempEapActive=tempEapActive||(bannedCar&&tlsscRestoreEnabled);
 #endif
+  const uint8_t eapMode=lightingCurrentEapModeLocked();
   const bool rearFogBurstActive=lightingState.rearFogBurstEdges>0u||(lightingPilotMode==4u&&lightingState.rearFogContinuousActive);
   const bool rearFogLampOn=lightingState.rearFogLampOn&&lightingAgeOkPure(now,lightingState.rearFogLampMs,2000u);
   const bool rearFogTemplateReady=lightingState.vcCtrl.valid;
@@ -57,6 +58,7 @@ static void httpLightingStats(){
   jw.boolean("hardBrakeHazard",hardBrakeHazard);
   jw.boolean("autoHazardActive",autoHazardActive);
   jw.boolean("tempEapActive",tempEapActive);
+  jw.u32("eapMode",eapMode);
   jw.boolean("rearFogBurstActive",rearFogBurstActive);
   jw.boolean("rearFogLampOn",rearFogLampOn);
   jw.boolean("rearFogTemplateReady",rearFogTemplateReady);
@@ -112,8 +114,9 @@ static void httpLightingUpdate(){
   const bool hasHornTest273=server.hasArg("hornTest273");
   const bool hasHornTest3c2=server.hasArg("hornTest3c2");
   const bool hasTempEap=server.hasArg("tempEap");
+  const bool hasEapMode=server.hasArg("eapMode");
   if(!hasAp&&!hasBrake&&!hasStrobeGesture&&!hasStrobeActive&&!hasPilotMode&&!hasRevFog&&!hasHornFlash&&!hasBurst&&
-     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog&&!hasFrontFogManual&&!hasHornPulse&&!hasRevHazard&&!hasHardBrakeHazard&&!hasHornTest273&&!hasHornTest3c2&&!hasTempEap){
+     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog&&!hasFrontFogManual&&!hasHornPulse&&!hasRevHazard&&!hasHardBrakeHazard&&!hasHornTest273&&!hasHornTest3c2&&!hasTempEap&&!hasEapMode){
     server.send(400,"application/json","{\"error\":\"no-setting\"}");return;
   }
   if(hasAp&&!lightingHttpBool("apForcedHighBeam",permission)){server.send(400,"application/json","{\"error\":\"invalid-permission\"}");return;}
@@ -178,6 +181,11 @@ static void httpLightingUpdate(){
     if(!lightingHttpBool("tempEap",tempEapReq)){server.send(400,"application/json","{\"error\":\"invalid-temp-eap\"}");return;}
     lightingSetTempEap(tempEapReq);
   }
+  if(hasEapMode){
+    const String v=server.arg("eapMode");
+    if(v!="0"&&v!="1"&&v!="2"){server.send(400,"application/json","{\"error\":\"invalid-eap-mode\"}");return;}
+    if(!lightingSetEapMode((uint8_t)v.toInt())){server.send(503,"application/json","{\"error\":\"save-failed\"}");return;}
+  }
   httpLightingStats();
 }
 
@@ -201,6 +209,7 @@ static String lightingConfigJson(){
 #ifdef FEIFAN_EAP_NR_NS
   tempEapActive=tempEapActive||(bannedCar&&tlsscRestoreEnabled);
 #endif
+  const uint8_t eapMode=lightingCurrentEapModeLocked();
   const bool rearFogBurstActive=lightingState.rearFogBurstEdges>0u||(lightingPilotMode==4u&&lightingState.rearFogContinuousActive);
   const bool rearFogLampOn=lightingState.rearFogLampOn&&lightingAgeOkPure(now,lightingState.rearFogLampMs,2000u);
   const bool rearFogTemplateReady=lightingState.vcCtrl.valid;
@@ -213,7 +222,7 @@ static String lightingConfigJson(){
   jw.boolean("reverseRearFog",reverseRearFog);jw.boolean("hornFlash",hornFlash);jw.boolean("hornActive",hornActive);
   jw.boolean("hornPulse",hornPulse);jw.boolean("hornPulseActive",hornPulseActive);
   jw.boolean("reverseHazard",reverseHazard);jw.boolean("hardBrakeHazard",hardBrakeHazard);jw.boolean("autoHazardActive",autoHazardActive);
-  jw.boolean("tempEapActive",tempEapActive);
+  jw.boolean("tempEapActive",tempEapActive);jw.u32("eapMode",eapMode);
   jw.boolean("rearFogBurstActive",rearFogBurstActive);jw.boolean("rearFogLampOn",rearFogLampOn);
   jw.boolean("rearFogTemplateReady",rearFogTemplateReady);jw.boolean("highBeamTemplateReady",highBeamTemplateReady);
   jw.u32("txOk",ok);jw.u32("txFail",fail);jw.finish();return json;

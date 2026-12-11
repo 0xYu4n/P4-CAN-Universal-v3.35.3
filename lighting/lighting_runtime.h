@@ -80,6 +80,7 @@ static bool lightingHornPulse=true;
 static bool lightingReverseHazard=false;
 static bool lightingHardBrakeHazard=false;
 static bool lightingTempEapActive=false;
+static bool lightingEapPersisted=false;
 static uint32_t lightingTxOk=0,lightingTxFail=0;
 
 static bool lightingApSnapshot(uint32_t now) {
@@ -114,6 +115,10 @@ static void lightingSettingsLoad(){
     lightingReverseHazard=(ext&0x400u)!=0u;
     lightingHardBrakeHazard=(ext&0x800u)!=0u;
   }
+#ifdef FEIFAN_EAP_NR_NS
+  lightingEapPersisted=(bannedCar&&tlsscRestoreEnabled);
+  lightingTempEapActive=lightingEapPersisted;
+#endif
 }
 static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow=false,bool frontFogManual=false,bool hornPulse=true,bool reverseHazard=false,bool hardBrakeHazard=false){
   doubleFlashCount=lightingDoubleFlashSanitizePure(doubleFlashCount);
@@ -246,6 +251,36 @@ static bool lightingSetTempEap(bool enable){
   const uint32_t now=millis();
   portENTER_CRITICAL(&lightingSettingsMux);
   lightingApplyTempEapLocked(enable,now);
+  portEXIT_CRITICAL(&lightingSettingsMux);
+  return true;
+}
+static uint8_t lightingCurrentEapModeLocked(){
+  bool active=lightingTempEapActive;
+#ifdef FEIFAN_EAP_NR_NS
+  active=active||(bannedCar&&tlsscRestoreEnabled);
+#endif
+  if(!active)return 0u;
+  return lightingEapPersisted?2u:1u;
+}
+static bool lightingSetEapMode(uint8_t mode){
+  if(mode>2u)return false;
+  const uint32_t now=millis();
+#ifdef FEIFAN_EAP_NR_NS
+  FeatureCfgSnapshot next=featureCfgRuntimeSnapshot();
+  if(mode==2u){
+    next.banned=true;
+    next.restore=true;
+    if(!featureCfgPersistCandidate(next))return false;
+    feifanEapNrSet(true);
+  }else if(next.banned||next.restore){
+    next.banned=false;
+    next.restore=false;
+    if(!featureCfgPersistCandidate(next))return false;
+  }
+#endif
+  portENTER_CRITICAL(&lightingSettingsMux);
+  lightingEapPersisted=(mode==2u);
+  lightingApplyTempEapLocked(mode!=0u,now);
   portEXIT_CRITICAL(&lightingSettingsMux);
   return true;
 }

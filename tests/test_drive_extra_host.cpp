@@ -245,6 +245,11 @@ int main() {
   assert(!lightingTempEapActive);
   assert(lightingState.mapEap.hazardAckEdgesLeft == 2u);
 
+  // ── 8. 测试 EAP 三挡模式（0=关闭, 1=本次临时, 2=每次上电自动）──
+  assert(lightingSetEapMode(1u) && lightingCurrentEapModeLocked() == 1u && !lightingEapPersisted);
+  assert(lightingSetEapMode(2u) && lightingCurrentEapModeLocked() == 2u && lightingEapPersisted);
+  assert(lightingSetEapMode(0u) && lightingCurrentEapModeLocked() == 0u && !lightingEapPersisted);
+
   std::cout << "test_drive_extra_host PASSED\n";
   return 0;
 }
