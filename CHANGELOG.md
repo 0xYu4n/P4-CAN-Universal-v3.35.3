@@ -1,4 +1,10 @@
-# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.18）
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-11（amen.19）
+
+- 自动换挡整体回退到 amen.17 的行为（`automatic_shift/gear_hint_v12_live_pure.h`、`gear_shift_pure.h`、`gear_shift_runtime.h`、`gear_shift_web.h` 全部还原为 a1178aa 的版本）：撤销手动换挡后的 20 秒屏蔽、撤销 D↔R 的「先回中央 ±5°」前置条件、`driveReverseConfirmDeg` 默认值回到 30°，拒绝原因与 `STEERING_REARM_REQUIRED` 一并移除，`/api/smartshift/stats` 不再输出 `manualShiftHold` / `manualShiftRemainMs` / `manualShiftCount`。
+- amen.18 的换挡改动整体作废，只保留版本号机制：`FW_VERSION` 改为 `v3.35.3-amen.19`，用来把「已回退的构建」和 amen.18 区分开。
+- 刷写注意：机内 NVS 里由 amen.18 写入的配置块带迁移标记（第 25 字节 = 1），amen.19 的旧校验会把整块判为无效并退回出厂默认，所以刷完后 `driveReverseConfirmDeg` 显示 30，之前在页面上改过的其他参数也需要重新保存一次。
+
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.18，已作废）
 
 - 手动换挡后暂时屏蔽自动换挡（`automatic_shift/gear_hint_v12_live_pure.h`、`gear_shift_pure.h`、`gear_shift_runtime.h`、`gear_shift_web.h`）：挡位变化连续 3 个 tick（约 30 ms）确认后，若 3 秒内没有我们发出、且目标挡一致（D=4 / R=2）的换挡指令，就判定为司机手动换挡，此后最长 20 秒、最短 5 秒内不再接管；满足「已过 5 秒 + 刹车连续松开 ≥1 秒」可提前恢复。抑制期间清空并持续复位 prearm / 雷达转向 / 刹车转向三个跟踪器，解除后必须重新建立参考角。进 P 不抑制（P 里踩刹车出 P 本来就是司机主动动作）。拒绝原因新增 `MANUAL_SHIFT`，`/api/smartshift/stats` 新增 `manualShiftHold`、`manualShiftRemainMs`、`manualShiftCount`。
 - D↔R 反向换挡加「先回中央」前置条件并抬高默认阈值（同文件）：刹车期间挡位为 R 或 D 时，必须先观测到方向盘回到中央 ±5° 以内（`kDrSteeringCenterDeci`）才允许用相对转向触发反向换挡，否则报 `STEERING_REARM_REQUIRED`——「扶着已经打死的方向倒车」不再被当成新的反向请求；`driveReverseConfirmDeg` 默认 30° → 45°，机内仍是旧默认 30° 的配置在首次加载时自动迁移到 45°（配置字节 25 加迁移标记，页面上显式保存过一次后不再改动）。
