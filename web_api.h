@@ -2796,6 +2796,10 @@ static void httpOtaStatus() {
     server.send(200, "application/json", otaStatusJson());
 }
 
+static constexpr uint32_t OTA_MIN_IMAGE_BYTES = 1024UL * 1024UL;     // 最小 1 MB（当前完整固件约 1.8 MB）
+static constexpr uint32_t OTA_MAX_IMAGE_BYTES = 3UL * 1024UL * 1024UL; // 最大 3 MB（app3M OTA 分区上限）
+static constexpr uint8_t  OTA_ESP_IMAGE_MAGIC = 0xE9;
+
 static void httpOtaUpload() {
     HTTPUpload &up = server.upload();
 
@@ -2824,18 +2828,35 @@ static void httpOtaUpload() {
             P4CAN_SERIAL_PRINTF("[OTA] begin() failed: %s\n", otaErrMsg);
         }
     } else if (up.status == UPLOAD_FILE_WRITE) {
+        const bool isFirstChunk = (otaBytes == 0 && up.currentSize > 0);
         otaBytes += up.currentSize; // Received payload, including failed writes.
         if (!otaError) {
-            otaStage = "write";
-            if (Update.write(up.buf, up.currentSize) != up.currentSize) {
-                otaRecordFailure("write", Update.errorString(), Update.getError());
+            // 简单自检：首字节必须为 ESP32 应用镜像魔数 0xE9，且不得超出 3MB OTA 分区上限
+            if (isFirstChunk && up.buf[0] != OTA_ESP_IMAGE_MAGIC) {
+                otaRecordFailure("verify", "Invalid ESP32 image header (expected 0xE9); flash aborted", 0);
                 Update.abort();
-                P4CAN_SERIAL_PRINTF("[OTA] write() failed: %s\n", otaErrMsg);
+                P4CAN_SERIAL_PRINTF("[OTA] Rejected bad magic: 0x%02X\n", up.buf[0]);
+            } else if (otaBytes > OTA_MAX_IMAGE_BYTES) {
+                otaRecordFailure("verify", "Firmware too large (> 3 MB); use -OTA.bin instead of FULL merged bin", 0);
+                Update.abort();
+                P4CAN_SERIAL_PRINTF("[OTA] Rejected oversize: %u bytes\n", (unsigned)otaBytes);
+            } else {
+                otaStage = "write";
+                if (Update.write(up.buf, up.currentSize) != up.currentSize) {
+                    otaRecordFailure("write", Update.errorString(), Update.getError());
+                    Update.abort();
+                    P4CAN_SERIAL_PRINTF("[OTA] write() failed: %s\n", otaErrMsg);
+                }
             }
         }
     } else if (up.status == UPLOAD_FILE_END) {
         otaUploadEnded = true;
-        if (!otaError && Update.end(true)) {
+        if (!otaError && otaBytes < OTA_MIN_IMAGE_BYTES) {
+            // 简单自检：文件大小明显不足（< 1 MB）直接中止，绝不调用 Update.end() 切换启动分区
+            otaRecordFailure("verify", "Firmware too small (< 1 MB); incomplete or invalid file, flash aborted", 0);
+            Update.abort();
+            P4CAN_SERIAL_PRINTF("[OTA] Rejected undersize: %u bytes\n", (unsigned)otaBytes);
+        } else if (!otaError && Update.end(true)) {
             otaSuccess = true;
             otaStage   = "complete";
             otaTotal   = otaBytes;

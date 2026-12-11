@@ -83,7 +83,10 @@
 #include "feifan_body_state.h" // 车身门盖/转向角/CAN胎压只读解析
 #include "drive_assist_extra_pure.h" // 多挡动能回收 / 地板油切运动 / 零百与电机功率纯逻辑
 
-#define FW_VERSION "v3.35.3"
+#ifndef FW_CUSTOM_REV
+#define FW_CUSTOM_REV "c8"
+#endif
+#define FW_VERSION "v3.35.3-" FW_CUSTOM_REV
 
 #include "continuous_ap_fsm_pure.h"
 #include "p4can_core_state.h"

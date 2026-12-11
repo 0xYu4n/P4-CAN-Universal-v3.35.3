@@ -1543,7 +1543,7 @@ body.p4-2027 .setSearchEmpty{padding:12px 14px;font-size:12px;color:var(--muted)
   <div class="carTitleLeft">
     <div class="carName" id="carName">Model Y</div>
     <span class="carGenBadge" id="carGenBadge">2020–2024</span>
-    <span class="carSubFw">· 固件 <span id="dashFw">v3.35.3</span></span>
+    <span class="carSubFw">· 固件 <span id="dashFw">v3.35.3-c8</span></span>
   </div>
   <div class="carTopRight">
     <button type="button" class="carCfgBtn" id="carCfgBtn" aria-label="选择车型外观"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 9 19.36a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.64 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.64 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.64a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/></svg></button>
@@ -3359,10 +3359,27 @@ $('s3MasterToggle').onchange=async e=>{const v=e.target.checked;try{await post(v
 $('s3AutoToggle').onchange=async e=>{try{await post(e.target.checked?'/api/s3xy/auto-enable':'/api/s3xy/auto-disable');;fetchS3()}catch(x){;fetchS3()}};$('s3ResetAll').onclick=async()=>{if(!lastS3?.bluetoothEnabled)return ;const n=(lastS3?.devices||[]).length;if(!confirm(`Reset all Bluetooth data?\n\nThis will remove ${n} registered S3XY Button${n===1?'':'s'}, all button action mappings, local BLE bonds, reconnect state, discovery cache and BLE logs.\n\nBluetooth Master and Global Auto Connect settings will be kept.\n\nP4-CAN will restart.`))return;try{await post('/api/s3xy/reset-all');waitForP4CanReconnect({title:'Resetting Bluetooth Data',sub:'P4-CAN is rebooting after clearing S3XY registry and BLE bonds.\nReconnect to Wi-Fi manually if Auto-Join is disabled.'})}catch(e){}};
 
 
+const OTA_MIN_BYTES=1024*1024,OTA_MAX_BYTES=3*1024*1024;
+function formatOtaSize(bytes){if(!Number.isFinite(bytes)||bytes<0)return '0 B';if(bytes>=1024*1024)return (bytes/(1024*1024)).toFixed(2)+' MB';return Math.round(bytes/1024)+' KB'}
+async function preflightOtaFile(f){
+ if(!f)return {ok:false,reason:'请先选择固件 .bin 文件'};
+ const lname=(f.name||'').toLowerCase();
+ if(!lname.endsWith('.bin'))return {ok:false,reason:'文件格式不符（仅支持 .bin 固件），已禁止刷写'};
+ if(f.size<OTA_MIN_BYTES)return {ok:false,reason:'固件文件过小（'+formatOtaSize(f.size)+'，至少需 1.00 MB），疑似下载不完整或非固件文件，已禁止刷写'};
+ if(f.size>OTA_MAX_BYTES||lname.includes('merged'))return {ok:false,reason:'固件文件过大（'+formatOtaSize(f.size)+'，上限 3.00 MB），疑似全量线刷包，请改用 -OTA.bin'};
+ try{
+  const head=new Uint8Array(await f.slice(0,4).arrayBuffer());
+  if(!head.length||head[0]!==0xE9)return {ok:false,reason:'固件文件头自检失败（首字节 0x'+(head.length?head[0].toString(16).toUpperCase().padStart(2,'0'):'??')+' ≠ 0xE9），非有效 ESP32 应用镜像，已禁止刷写'};
+ }catch(e){return {ok:false,reason:'无法读取固件文件头，请重新选择文件'}}
+ return {ok:true,reason:'自检通过（'+formatOtaSize(f.size)+' · ESP32 镜像 0xE9），可以上传刷写'};
+}
 function otaFailureDetail(d){if(!d||typeof d.error!=='string'||!d.error)return '';let text=d.error;if(typeof d.stage==='string'&&d.stage)text+=' · stage '+d.stage;if(Number.isInteger(d.updateError))text+=' · Update error '+d.updateError;if(Number.isInteger(d.receivedBytes))text+=' · received '+d.receivedBytes+' bytes';return text}
 async function readOtaStatus(){const c=new AbortController(),timer=setTimeout(()=>c.abort(),2500);try{const r=await dashboardFetch('/api/ota/status',{cache:'no-store',signal:c.signal});if(!r.ok)return null;const d=await r.json();return d&&Number.isInteger(d.attempt)?d:null}catch(e){return null}finally{clearTimeout(timer)}}
 $('otaUpload').onclick=async()=>{
  const f=$('otaFile').files[0],msg=$('otaMsg'),pr=$('otaProgress'),bar=$('otaBar');if(!f||otaUploading)return;
+ msg.textContent='正在自检固件文件…';
+ const chk=await preflightOtaFile(f);
+ if(!chk.ok){pr.classList.remove('show');bar.style.width='0%';msg.textContent='自检未通过：'+chk.reason;return;}
  otaUploading=true;otaUiPhase='uploading';setConn(true);pr.classList.add('show');bar.style.width='0%';msg.textContent='Preparing upload…';
  const fd=new FormData();fd.append('update',f,f.name);const x=new XMLHttpRequest();
  const baseline=await readOtaStatus();
@@ -4863,7 +4880,7 @@ q('labMenuToggle').onchange=async e=>{const v=e.target.checked;try{const r=await
   back.onclick=closeSelectSheet;q('selectSheetCancel').onclick=closeSelectSheet;
   const file=q('otaFile'),name=q('otaFileName');
   q('otaChooseFile').onclick=()=>file.click();
-  file.onchange=()=>{const selected=file.files?.[0];name.textContent=selected?.name||'No file selected';name.classList.toggle('hasFile',!!selected)};
+  file.onchange=async()=>{const selected=file.files?.[0];name.textContent=selected?(selected.name+' ('+(typeof formatOtaSize==='function'?formatOtaSize(selected.size):(Math.round(selected.size/1024)+' KB'))+')'):'No file selected';name.classList.toggle('hasFile',!!selected);const msg=q('otaMsg');if(msg){if(!selected){msg.textContent='Choose a firmware file to upload.';return}if(typeof preflightOtaFile==='function'){const r=await preflightOtaFile(selected);msg.textContent=r.ok?r.reason:('自检未通过：'+r.reason)}}};
 })();</script>
 
 
