@@ -2,13 +2,24 @@
 
 **English** | [中文说明](#p4-can-universal-v3353--amen-定制版)
 
-A customized fork of **P4-CAN Universal v3.35.3** by [@06066060606060](https://github.com/06066060606060), running on an **ESP32-P4 + C6** board with **3 × SN65HVD230** CAN transceivers, for Tesla Model 3 / Model Y (legacy and Juniper / Highland) and Model Y L.
+A customized fork of **P4-CAN Universal v3.35.3** by [@06066060606060](https://github.com/06066060606060), running on an **ESP32-P4 + C6 / C5** board with **3 × SN65HVD230** CAN transceivers, for Tesla Model 3 / Model Y (legacy and Juniper / Highland) and Model Y L.
 
 The dashboard is a bilingual single-page web app embedded in the firmware (`dashboard_source.html`, gzip-compressed into flash) with live English / 中文 switching. Connect your phone to the board's Wi-Fi access point to open it.
 
 - Main upstream: [06066060606060/P4can-universal-unlock](https://github.com/06066060606060/P4can-universal-unlock) (GPL-3.0)
-- Latest release (`v3.35.3-amen.14`): `P4-CAN-Universal-v3.35.3-OTA.bin` for OTA, `P4-CAN-Universal-v3.35.3-FULL-32M.bin` (32 MB full flash image, write at `0x0`) for USB/esptool
+- Releases: see [Releases](https://github.com/AmenYang/P4-CAN-Universal-v3.35.3/releases) — `-OTA.bin` for the web updater, `-FULL-16M.bin` / `-FULL-32M.bin` for USB/esptool (both written at `0x0`)
 - Offline UI preview: open [dashboard_demo.html](dashboard_demo.html) directly in a browser (uses mocked telemetry, no vehicle or hardware required)
+
+## Release Channels · 发布通道
+
+| Channel | Branch | Version | Release 标记 |
+| --- | --- | --- | --- |
+| **Stable 正式版** | `main` | `v3.35.3-stable.N` | Latest |
+| **Beta 测试版** | `amen` | `v3.35.3-amen.N` | Pre-release |
+
+- 正式版按 flash 容量出两套全片包（`-FULL-16M` / `-FULL-32M`），网页 OTA 包一份通用：分区布局两块板完全一致，OTA 只写 app 分区，与 flash 容量无关。
+- `16M` 包的 bootloader 头声明 16 MB、分区表边界 `0x1000000`，16 MB 板刚好放下，32 MB 板也能刷（只按 16 MB 用）；`32M` 包声明 32 MB，用于保留 32 MB 芯片的完整识别。
+- 同一条发布同时支持 **ESP32-P4 + ESP32-C6** 与 **ESP32-P4 + ESP32-C5**：主机侧 esp_hosted 对两种从机没有功能差异（`sdio_reg.h` 中 C6/C5/C61 共用同一组 SDIO 中断号；C5 专属的只有从机 OTA 的芯片 ID，本固件不走到那一步）。前提是从机模组已烧入与主机协议版本匹配的 esp_hosted 从机固件，SDIO 走 `18/19/14–17/54` 布局。
 
 ## Recent Highlights (`v3.35.3-amen.14`)
 
