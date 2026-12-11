@@ -11,7 +11,7 @@ static void httpLightingStats(){
   portENTER_CRITICAL(&lightingSettingsMux);
   const bool permission=lightingPermission,running=lightingState.run.running;
   const uint8_t brakeMode=lightingBrakeMode;
-  const bool strobeGesture=lightingStrobeGesture,strobeActive=lightingState.hs2.armed;
+  const bool strobeGesture=lightingStrobeGesture,strobeActive=lightingState.hs2.armed;const uint16_t hsStepMs=lightingHsStepMs;
   const uint8_t pilotMode=lightingPilotMode;
   const bool reverseRearFog=lightingReverseRearFog;
   const bool hornFlash=lightingHornFlash;
@@ -21,6 +21,12 @@ static void httpLightingStats(){
   const bool rearFogTemplateReady=lightingState.vcCtrl.valid;
   const bool highBeamTemplateReady=lightingState.stalk.valid&&lightingAgeOkPure(now,lightingState.stalk.ms,1000u);
   const bool bodyTemplateReady=lightingState.body.valid&&lightingAgeOkPure(now,lightingState.body.ms,3000u);
+  // 0x249 回环分类的诊断量：现场据此判断「爆闪停」是我们没发还是帧被自己过滤了。
+  const uint8_t sccmCnt=lightingState.stalkSccmCounter;
+  const bool sccmValid=lightingState.stalkSccmCounterValid,lastSentIdle=lightingState.lastStalkSentIdle;
+  const uint32_t stalkAccepted=lightingState.stalkAccepted;
+  const uint32_t echoDropped=lightingState.stalkEchoDropped;
+  const uint32_t staleSkips=lightingState.stalkStaleSkips;
   const bool stalklessGesture=lightingStalklessGesture;
   const uint8_t doubleFlashCount=lightingDoubleFlashCount;
   const bool lowBeamFollow=lightingLowBeamFollowStrobe;
@@ -36,7 +42,7 @@ static void httpLightingStats(){
   jw.u32("dynamicBrakeMode",brakeMode);jw.boolean("running",running);jw.boolean("apActive",lightingApSnapshot(now));
   jw.boolean("stalkSupported",activeTurnSignalVariant==TURN_SIGNAL_STALK);
   jw.boolean("bodyTxSupported",P4_LIGHTING_BODY_TX_SUPPORTED());
-  jw.boolean("strobeGesture",strobeGesture);
+  jw.boolean("strobeGesture",strobeGesture);jw.u32("hsStepMs",hsStepMs);
   jw.boolean("strobeActive",strobeActive);
   jw.u32("pilotMode",pilotMode);
   jw.boolean("reverseRearFog",reverseRearFog);
@@ -47,6 +53,10 @@ static void httpLightingStats(){
   jw.boolean("rearFogTemplateReady",rearFogTemplateReady);
   jw.boolean("highBeamTemplateReady",highBeamTemplateReady);
   jw.boolean("bodyTemplateReady",bodyTemplateReady);
+  jw.u32("sccmCounter",sccmCnt);jw.boolean("sccmValid",sccmValid);
+  jw.boolean("lastStalkSentIdle",lastSentIdle);
+  jw.u32("stalkAccepted",stalkAccepted);jw.u32("stalkEchoDropped",echoDropped);
+  jw.u32("strobeStaleSkips",staleSkips);
   jw.boolean("stalklessGesture",stalklessGesture);
   jw.u32("doubleFlashCount",doubleFlashCount);
   jw.boolean("lowBeamFollow",lowBeamFollow);
@@ -64,6 +74,7 @@ static void httpLightingUpdate(){
   bool permission=lightingPermission;
   uint8_t mode=lightingBrakeMode;
   bool strobeGesture=lightingStrobeGesture;
+  uint16_t hsStepMs=lightingHsStepMs;
   uint8_t pilotMode=lightingPilotMode;
   bool reverseRearFog=lightingReverseRearFog;
   bool hornFlash=lightingHornFlash;
@@ -77,6 +88,7 @@ static void httpLightingUpdate(){
   const bool hasAp=server.hasArg("apForcedHighBeam");
   const bool hasBrake=server.hasArg("dynamicBrakeMode");
   const bool hasStrobeGesture=server.hasArg("strobeGesture");
+  const bool hasHsStep=server.hasArg("hsStepMs");
   const bool hasStrobeActive=server.hasArg("strobeActive");
   const bool hasPilotMode=server.hasArg("pilotMode");
   const bool hasRevFog=server.hasArg("reverseRearFog");
@@ -88,7 +100,7 @@ static void httpLightingUpdate(){
   const bool hasFrontFogFollow=server.hasArg("frontFogFollow");
   const bool hasCorneringFog=server.hasArg("corneringFog");
   const bool hasFrontFogManual=server.hasArg("frontFogManual");
-  if(!hasAp&&!hasBrake&&!hasStrobeGesture&&!hasStrobeActive&&!hasPilotMode&&!hasRevFog&&!hasHornFlash&&!hasBurst&&
+  if(!hasAp&&!hasBrake&&!hasStrobeGesture&&!hasHsStep&&!hasStrobeActive&&!hasPilotMode&&!hasRevFog&&!hasHornFlash&&!hasBurst&&
      !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog&&!hasFrontFogManual){
     server.send(400,"application/json","{\"error\":\"no-setting\"}");return;
   }
@@ -99,6 +111,12 @@ static void httpLightingUpdate(){
     mode=(uint8_t)value.toInt();
   }
   if(hasStrobeGesture&&!lightingHttpBool("strobeGesture",strobeGesture)){server.send(400,"application/json","{\"error\":\"invalid-strobe-gesture\"}");return;}
+  if(hasHsStep){
+    const String value=server.arg("hsStepMs");
+    const long v=value.toInt();
+    if(v<(long)LIGHTING_HS_STEP_MIN_MS||v>(long)LIGHTING_HS_STEP_MAX_MS){server.send(400,"application/json","{\"error\":\"invalid-hs-step\"}");return;}
+    hsStepMs=(uint16_t)v;
+  }
   bool strobeActiveReq=false;
   if(hasStrobeActive&&!lightingHttpBool("strobeActive",strobeActiveReq)){server.send(400,"application/json","{\"error\":\"invalid-strobe-active\"}");return;}
   if(hasPilotMode){
@@ -121,7 +139,7 @@ static void httpLightingUpdate(){
   if(hasFrontFogManual&&!lightingHttpBool("frontFogManual",frontFogManual)){server.send(400,"application/json","{\"error\":\"invalid-front-fog-manual\"}");return;}
   bool burstReq=false;
   if(hasBurst&&!lightingHttpBool("rearFogBurst",burstReq)){server.send(400,"application/json","{\"error\":\"invalid-rear-fog-burst\"}");return;}
-  if((hasAp&&permission&&!P4_LIGHTING_BODY_TX_SUPPORTED())||((hasStrobeGesture||hasStrobeActive||hasPilotMode||hasRevFog||hasHornFlash||hasBurst||hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasFrontFogFollow||hasCorneringFog||hasFrontFogManual)&&!P4_LIGHTING_BODY_TX_SUPPORTED())){
+  if((hasAp&&permission&&!P4_LIGHTING_BODY_TX_SUPPORTED())||((hasStrobeGesture||hasHsStep||hasStrobeActive||hasPilotMode||hasRevFog||hasHornFlash||hasBurst||hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasFrontFogFollow||hasCorneringFog||hasFrontFogManual)&&!P4_LIGHTING_BODY_TX_SUPPORTED())){
     server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;
   }
   if(hasAp||hasBrake||hasStrobeGesture||hasPilotMode||hasRevFog||hasHornFlash){
@@ -130,6 +148,7 @@ static void httpLightingUpdate(){
   if(hasStalklessGesture||hasDoubleFlash||hasLowBeamFollow||hasFrontFogFollow||hasCorneringFog||hasFrontFogManual){
     if(!lightingExtSettingsSave(stalklessGesture,doubleFlashCount,lowBeamFollow,corneringFog,frontFogFollow,frontFogManual)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}
   }
+  if(hasHsStep&&!lightingHsStepSave(hsStepMs)){server.send(503,"application/json","{\"error\":\"save-failed-or-busy\"}");return;}
   if(hasStrobeActive&&!lightingSetStrobeActive(strobeActiveReq)){
     server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;
   }
@@ -145,7 +164,7 @@ static String lightingConfigJson(){
   portENTER_CRITICAL(&lightingSettingsMux);
   const bool permission=lightingPermission,running=lightingState.run.running;
   const uint8_t brakeMode=lightingBrakeMode;
-  const bool strobeGesture=lightingStrobeGesture,strobeActive=lightingState.hs2.armed;
+  const bool strobeGesture=lightingStrobeGesture,strobeActive=lightingState.hs2.armed;const uint16_t hsStepMs=lightingHsStepMs;
   const uint8_t pilotMode=lightingPilotMode;
   const bool reverseRearFog=lightingReverseRearFog;
   const bool hornFlash=lightingHornFlash;
@@ -158,7 +177,7 @@ static String lightingConfigJson(){
   portEXIT_CRITICAL(&lightingSettingsMux);
   String json;JsonWriterArduino jw(json);
   jw.boolean("apForcedHighBeam",permission);jw.u32("dynamicBrakeMode",brakeMode);jw.boolean("running",running);
-  jw.boolean("strobeGesture",strobeGesture);jw.boolean("strobeActive",strobeActive);jw.u32("pilotMode",pilotMode);
+  jw.boolean("strobeGesture",strobeGesture);jw.u32("hsStepMs",hsStepMs);jw.boolean("strobeActive",strobeActive);jw.u32("pilotMode",pilotMode);
   jw.boolean("reverseRearFog",reverseRearFog);jw.boolean("hornFlash",hornFlash);jw.boolean("hornActive",hornActive);
   jw.boolean("rearFogBurstActive",rearFogBurstActive);jw.boolean("rearFogLampOn",rearFogLampOn);
   jw.boolean("rearFogTemplateReady",rearFogTemplateReady);jw.boolean("highBeamTemplateReady",highBeamTemplateReady);

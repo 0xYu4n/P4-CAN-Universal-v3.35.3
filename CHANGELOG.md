@@ -1,3 +1,27 @@
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-11（amen.19）
+
+- 自动换挡整体回退到 amen.17 的行为（`automatic_shift/gear_hint_v12_live_pure.h`、`gear_shift_pure.h`、`gear_shift_runtime.h`、`gear_shift_web.h` 全部还原为 a1178aa 的版本）：撤销手动换挡后的 20 秒屏蔽、撤销 D↔R 的「先回中央 ±5°」前置条件、`driveReverseConfirmDeg` 默认值回到 30°，拒绝原因与 `STEERING_REARM_REQUIRED` 一并移除，`/api/smartshift/stats` 不再输出 `manualShiftHold` / `manualShiftRemainMs` / `manualShiftCount`。
+- amen.18 的换挡改动整体作废，只保留版本号机制：`FW_VERSION` 改为 `v3.35.3-amen.19`，用来把「已回退的构建」和 amen.18 区分开。
+- 刷写注意：机内 NVS 里由 amen.18 写入的配置块带迁移标记（第 25 字节 = 1），amen.19 的旧校验会把整块判为无效并退回出厂默认，所以刷完后 `driveReverseConfirmDeg` 显示 30，之前在页面上改过的其他参数也需要重新保存一次。
+
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.18，已作废）
+
+- 手动换挡后暂时屏蔽自动换挡（`automatic_shift/gear_hint_v12_live_pure.h`、`gear_shift_pure.h`、`gear_shift_runtime.h`、`gear_shift_web.h`）：挡位变化连续 3 个 tick（约 30 ms）确认后，若 3 秒内没有我们发出、且目标挡一致（D=4 / R=2）的换挡指令，就判定为司机手动换挡，此后最长 20 秒、最短 5 秒内不再接管；满足「已过 5 秒 + 刹车连续松开 ≥1 秒」可提前恢复。抑制期间清空并持续复位 prearm / 雷达转向 / 刹车转向三个跟踪器，解除后必须重新建立参考角。进 P 不抑制（P 里踩刹车出 P 本来就是司机主动动作）。拒绝原因新增 `MANUAL_SHIFT`，`/api/smartshift/stats` 新增 `manualShiftHold`、`manualShiftRemainMs`、`manualShiftCount`。
+- D↔R 反向换挡加「先回中央」前置条件并抬高默认阈值（同文件）：刹车期间挡位为 R 或 D 时，必须先观测到方向盘回到中央 ±5° 以内（`kDrSteeringCenterDeci`）才允许用相对转向触发反向换挡，否则报 `STEERING_REARM_REQUIRED`——「扶着已经打死的方向倒车」不再被当成新的反向请求；`driveReverseConfirmDeg` 默认 30° → 45°，机内仍是旧默认 30° 的配置在首次加载时自动迁移到 45°（配置字节 25 加迁移标记，页面上显式保存过一次后不再改动）。
+- 固件版本号带上 fork 标识：`FW_VERSION` 改为 `v3.35.3-amen.18`，`/api/feifan/status` 的 `fw`、`/api/system/stats` 的 `fwVersion`、USB 日志 `@HELLO` 都能直接看出是哪一家的固件。
+
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.17）
+
+- 移植 t2can-universal-unlock PR #47 的 0x249 回环判定（`lighting/lighting_reference_pure.h`、`lighting/lighting_runtime.h`、`lighting/lighting_web.h`、`tests/test_lighting_runtime.cpp`）：原实现把最近 6 帧、699ms 内逐字节相同的 0x249 全判为我方回环，而爆闪帧只是车端待机模板的副本（仅 PULL 位、计数器、校验和不同），车端 10–20Hz 的待机帧经常正好同字节被丢掉 —— 模板超过 300ms 不再刷新后爆闪自行停发，`prevPull` 卡在 PULL 又让下一次拉拨杆不成上升沿，表现为「爆闪闪几下就断」「三连拉偶发不灵」。改为按 SCCM 计数器分类：车端计数器只会走 last+1/+2，我方爆闪族（爆闪、释放、扩展手势、喇叭闪灯）发送时避开车端后续 3 个计数值，落在这两个值上的待机帧直接判为车端；我方最后一帧为待机帧时，同字节待机帧不再按回环丢弃；计数器基线只跟随「非我方回环」的帧，首帧建立与车端跳计数自愈都靠这一条。PULL/PUSH 通路与 AP 远光补推的连续计数器串保持不变。
+- `/api/lighting/stats` 新增 `sccmCounter`、`sccmValid`、`lastStalkSentIdle`、`stalkAccepted`、`stalkEchoDropped`、`strobeStaleSkips`，用于实车区分「我们没发」和「帧被自己过滤掉」。
+
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-10（amen.16）
+
+- 驾驶员监控（DMS 抑制）新增可配置延迟启动（`r79_dms_composition_pure.h`、`vehicle_logic.h`、`can_runtime.h`、`p4can_core_state.h`、`web_api.h`、`dashboard_source.html`）：进入 AP 后延迟 0–30 秒（整数秒，网页可设，默认 0 不延迟）才开始注入，每次重新进入 AP 重新计时；退出 AP 与 bus-off 恢复时计时清零；驻车/召唤期间不注入。参数写入 NVS（`dmsDelaySec`），页面实时显示剩余延迟。
+- 修复无拨杆车型 AP 强制远光不可用（`lighting/lighting_runtime.h`、`tests/test_lighting_runtime.cpp`）：AP 强制远光运行时经 0x3C2 MUX1 补发远光按键请求，0x3F5 确认远光已点亮后释放 0x3C2、仅保持 0x3E9 远光决策；解除爆闪的那一次按压不再误触发 AP 强制远光开关。有拨杆车型不受影响。
+- 收紧有拨杆车型远光爆闪手势并支持网页自定义（`lighting/lighting_reference_pure.h`、`lighting/lighting_runtime.h`、`lighting/lighting_web.h`、`dashboard_source.html`、`tests/test_lighting_runtime.cpp`）：相邻两次拉拨杆 / 按远光键的最大间隔默认由 850ms 收紧到 400ms，「拉 2 下、停顿、再拉 2 下」不再被拼成 3 连拉误启动爆闪，只有连续快速 3 拉才启动；灯光页新增「爆闪手势 · 相邻最大间隔（ms）」输入框（100–850，默认 400），存 NVS `hsStepMs`，掉电保留；新增对应回归断言。
+- 修复首页总里程跳变（`feifan_battery.h`、`feifan_api.h`、`web_api.h`、`dashboard_source.html`、`tests/test_feifan_battery_host.py`）：0x3B6 只收 DBC 定义的 4 字节帧；排除 SNA（raw 4294967）与全 FF；锁定后拒收 >1km 的跳变帧（同一被拒值连续 50 次视为换表等真实基线变化并重新锁定）；gauge JSON 与车身面板新增「里程来源总线 / 拒收异常帧」便于实车核验。
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-09（amen.15）
 
 - 新增自动换挡（SmartShift）对 N 挡（`gear == 3`）的支持（`automatic_shift/gear_shift_pure.h`、`automatic_shift/gear_hint_v12_live_pure.h`）：N 挡下踩刹车可按方向盘转角或雷达判定切入 D/R 挡。

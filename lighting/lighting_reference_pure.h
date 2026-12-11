@@ -970,7 +970,16 @@ static inline bool lightingMaintenanceEnabledPure(uint8_t cfg4) {
 // gesture (see the decompiled high-beam handler); 1500 ms was a
 // guess made before that timer was found and is now too short on a real car.
 static constexpr uint32_t LIGHTING_HS_WINDOW_MS = 3000u;
+// Adjacent pulls must arrive within the configured gap or the chain restarts.
+// A genuine quick triple pull lands ~150-300 ms per pull; a deliberate "two
+// flashes, pause, two flashes" warning to the car ahead pauses >= ~0.5 s
+// between the pairs. 850 ms (amen.15) still stitched that 2+2 pattern into an
+// arm on the third pull, so the default gap is 400 ms. The owner can tune the
+// gap on the lighting page within [MIN, MAX]; only truly consecutive quick
+// pulls count, any perceptible pause breaks the chain.
+static constexpr uint32_t LIGHTING_HS_STEP_MIN_MS = 100u;
 static constexpr uint32_t LIGHTING_HS_STEP_MAX_MS = 850u;
+static constexpr uint32_t LIGHTING_HS_STEP_DEFAULT_MS = 400u;
 static constexpr uint8_t LIGHTING_HS_PULLS_REQUIRED = 3u;
 // A pull is a rising edge; the stalk rests in the idle position between pulls.
 // Three is the operator's own count (the app binds btn 72, "拉3次");
@@ -1088,6 +1097,59 @@ static inline const char *lighting249OwnerNamePure(uint8_t owner) {
 static inline uint8_t lightingStalkDirPure(const uint8_t data[8]) {
   return (uint8_t)((data[LIGHTING_249_DIR_BYTE] >> LIGHTING_249_DIR_SHIFT) &
                    LIGHTING_249_DIR_MASK);
+}
+
+// ---------------------------------------------------------------------------
+// SCCM 计数器分类：把「我方回环」与「车端真实帧」分开
+// ---------------------------------------------------------------------------
+// 0x249 d1 的低 4 位是 SCCM 的滚动计数器，车端每帧 +1。我们的注入帧是车端模板
+// 的副本，只改 PULL 位、计数器与校验和 —— 于是「按字节全等判回环」必然误伤：
+// 车端真实待机帧的计数器经常正好落在我们最近几帧的取值上，被当成回环丢掉。
+// 丢掉之后模板不再刷新（>300 ms 后爆闪停发）、prevPull 卡在 PULL（下一次拉
+// 拨杆不成上升沿，手势少计一次），这就是「爆闪自己停」与「三连拉偶发不灵」。
+//
+// 判据（借自 t2can-universal-unlock PR #47）：
+//   · 车端计数器只会走到 last+1 / last+2；
+//   · 我方发送永远避开车端后续 3 个值；
+//   因此落在 +1/+2 上的帧一定是车端帧，其余才走字节全等兜底。
+// 假设车端计数器每帧 +1；若不是，退回到原来的字节比对，不会比现在更差。
+static constexpr uint8_t LIGHTING_249_COUNTER_MASK = 0x0Fu;
+static constexpr uint8_t LIGHTING_249_SCCM_SKIP = 3u;  // 我方避开车端后续 3 个计数
+
+static inline uint8_t lighting249CounterPure(const uint8_t data[8]) {
+  return (uint8_t)(data[1] & LIGHTING_249_COUNTER_MASK);
+}
+
+static inline bool lighting249IsCarCounterPure(uint8_t counter, bool sccmValid,
+                                               uint8_t sccmCounter) {
+  if (!sccmValid) return false;
+  return counter == (uint8_t)((sccmCounter + 1u) & LIGHTING_249_COUNTER_MASK) ||
+         counter == (uint8_t)((sccmCounter + 2u) & LIGHTING_249_COUNTER_MASK);
+}
+
+// 我方下一帧的计数器：从候选值开始，跳过车端后续 LIGHTING_249_SCCM_SKIP 个值。
+// 车端读两路交错计数器是容忍的（我们 70 ms、它 10~20 Hz），跳过这几位不会
+// 让它把我们的帧读成「拨杆连续动作」。
+static inline uint8_t lighting249TxCounterPure(uint8_t candidate, bool sccmValid,
+                                               uint8_t sccmCounter) {
+  if (!sccmValid) return (uint8_t)(candidate & LIGHTING_249_COUNTER_MASK);
+  for (uint8_t k = 0; k < 16u; ++k) {
+    const uint8_t c = (uint8_t)((candidate + k) & LIGHTING_249_COUNTER_MASK);
+    bool reserved = false;
+    for (uint8_t d = 1; d <= LIGHTING_249_SCCM_SKIP; ++d) {
+      if (c == (uint8_t)((sccmCounter + d) & LIGHTING_249_COUNTER_MASK)) {
+        reserved = true;
+        break;
+      }
+    }
+    if (!reserved) return c;
+  }
+  return (uint8_t)(candidate & LIGHTING_249_COUNTER_MASK);
+}
+
+// 不带任何指令的待机帧：我方发出的待机帧与车端的逐字节同形，无法也无需区分。
+static inline bool lighting249CarriesNoCommandPure(const uint8_t data[8]) {
+  return lightingStalkDirPure(data) == LIGHTING_249_HIGH_BEAM_IDLE;
 }
 
 // ---------------------------------------------------------------------------
@@ -1257,12 +1319,20 @@ static inline void lightingHsTriplePullResetPure(LightingHsTriplePullPure &s) {
   s = LightingHsTriplePullPure{};
 }
 
+// Clamp a owner-configured adjacent-pull gap into the supported range.
+static inline uint32_t lightingHsStepSanitizePure(uint32_t ms) {
+  if (ms < LIGHTING_HS_STEP_MIN_MS) return LIGHTING_HS_STEP_MIN_MS;
+  if (ms > LIGHTING_HS_STEP_MAX_MS) return LIGHTING_HS_STEP_MAX_MS;
+  return ms;
+}
+
 // Feed one stalk rising edge. `master` is the current strobe switch state and
 // `armedAtMs` when it was raised, so a pull that arrives only ~200 ms after the
 // one that armed the train cannot immediately be read as the closing pull.
 static inline int8_t lightingHsGestureFeedPure(LightingHsTriplePullPure &s, uint32_t nowMs,
                                                bool upPullEdge, bool master,
-                                               uint32_t armedAtMs) {
+                                               uint32_t armedAtMs,
+                                               uint32_t stepMaxMs = LIGHTING_HS_STEP_DEFAULT_MS) {
   if (!upPullEdge) return LIGHTING_HS_ACTION_NONE;
   if (s.pulls != 0u && (uint32_t)(nowMs - s.lastEdgeMs) < LIGHTING_HS_EDGE_GUARD_MS) {
     return LIGHTING_HS_ACTION_NONE;
@@ -1281,7 +1351,7 @@ static inline int8_t lightingHsGestureFeedPure(LightingHsTriplePullPure &s, uint
   }
   if (s.pulls == 0u ||
       (uint32_t)(nowMs - s.windowStartMs) > LIGHTING_HS_WINDOW_MS ||
-      (uint32_t)(nowMs - prevEdgeMs) > LIGHTING_HS_STEP_MAX_MS) {
+      (uint32_t)(nowMs - prevEdgeMs) > stepMaxMs) {
     s.pulls = 0u;
     s.windowStartMs = nowMs;
   }

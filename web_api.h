@@ -3630,12 +3630,31 @@ static void httpProfileStatus() {
   server.send(200, "application/json", vehicleProfileStatusJson());
 }
 
+static bool httpU8RangeArg(const char *name, uint8_t minVal, uint8_t maxVal, uint8_t &out) {
+  if (!server.hasArg(name)) return false;
+  String v = server.arg(name);
+  v.trim();
+  if (v.length() == 0) return false;
+  for (size_t i = 0; i < (size_t)v.length(); ++i) {
+    if (v[i] < '0' || v[i] > '9') return false;
+  }
+  const long parsed = v.toInt();
+  if (parsed < (long)minVal || parsed > (long)maxVal) return false;
+  out = (uint8_t)parsed;
+  return true;
+}
+
 static String driverMonitoringControlJson() {
+  const uint32_t remainingMs = driverMonitoringDelayRemainingMsSnapshot((uint32_t)millis());
+  const uint8_t remainingSec = remainingMs > 0u ? (uint8_t)((remainingMs + 999u) / 1000u) : 0u;
   String json;
   JsonWriterArduino jw(json);
   jw.boolean("enabled", driverMonitoringControlSnapshot());
   jw.boolean("supported", activeProfileDmsNagSupported());
   jw.boolean("active", r79DmsControlActive());
+  jw.u32("delaySec", driverMonitoringDelaySnapshot());
+  jw.boolean("delayPending", remainingMs > 0u);
+  jw.u32("remainingSec", remainingSec);
   jw.finish();
   return json;
 }
@@ -3645,16 +3664,32 @@ static void httpDriverMonitoringControlConfig() {
 }
 
 static void httpDriverMonitoringControlUpdate() {
-  bool enabled;
-  if (server.args() != 1 || !httpBoolArg("enabled", enabled)) {
+  const bool hasEnabled = server.hasArg("enabled");
+  const bool hasDelay = server.hasArg("delaySec");
+  const int expectedArgs = (hasEnabled ? 1 : 0) + (hasDelay ? 1 : 0);
+  if (expectedArgs == 0 || server.args() != expectedArgs) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid arguments\"}");
+    return;
+  }
+  bool enabled = false;
+  if (hasEnabled && !httpBoolArg("enabled", enabled)) {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid enabled\"}");
     return;
   }
-  if (enabled && !activeProfileDmsNagSupported()) {
+  uint8_t delaySec = 0u;
+  if (hasDelay && !httpU8RangeArg("delaySec", 0u, DRIVER_MONITORING_DELAY_MAX_SEC_PURE, delaySec)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid delaySec\"}");
+    return;
+  }
+  if (hasEnabled && enabled && !activeProfileDmsNagSupported()) {
     server.send(409, "application/json", "{\"ok\":false,\"error\":\"driver monitoring control unavailable for current profile\"}");
     return;
   }
-  if (!driverMonitoringControlApply(enabled)) {
+  if (hasDelay && !driverMonitoringDelayApply(delaySec)) {
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"save failed\"}");
+    return;
+  }
+  if (hasEnabled && !driverMonitoringControlApply(enabled)) {
     server.send(503, "application/json", "{\"ok\":false,\"error\":\"save failed\"}");
     return;
   }
@@ -6496,6 +6531,8 @@ static String homeFastSnapshotToJson() {
     jw.u32("cellMinMv", batt.cellMinMv);
     jw.boolean("odoValid", batt.odoValid);
     jw.fixed("odometerKm", (int32_t)batt.odometerKmX10, 1);
+    jw.u32("odoBus", batt.odoBus);
+    jw.u32("odoRejected", batt.odoRejected);
     jw.endObject();
   }
   {

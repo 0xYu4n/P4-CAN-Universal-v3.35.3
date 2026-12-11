@@ -409,6 +409,15 @@ static bool driverMonitoringControlSnapshot() {
   return enabled;
 }
 
+static uint8_t driverMonitoringDelaySnapshot() {
+  portENTER_CRITICAL(&driverMonitoringControlMux);
+  const uint8_t delaySec = driverMonitoringDelaySec;
+  portEXIT_CRITICAL(&driverMonitoringControlMux);
+  return delaySec;
+}
+
+static uint32_t driverMonitoringDelayRemainingMsSnapshot(uint32_t nowMs);
+
 static bool isaSuppressionControlSnapshot() {
   portENTER_CRITICAL(&isaSuppressionControlMux);
   const bool enabled = isaSuppressionEnabled;
@@ -588,9 +597,30 @@ static bool autoBlinkerNOAGateOpen(uint32_t now, uint32_t* ageOut = nullptr) {
 static volatile bool gateParked    = true;
 static volatile bool gateSummoning = false;
 
+static uint32_t driverMonitoringDelayRemainingMsSnapshot(uint32_t nowMs) {
+  const bool enabled = driverMonitoringControlSnapshot();
+  if (!enabled || !activeProfileDmsNagSupported()) return 0u;
+  const uint8_t delaySec = driverMonitoringDelaySnapshot();
+  if (delaySec == 0u) return 0u;
+  bool apValid, apActive;
+  uint32_t enteredMs;
+  portENTER_CRITICAL(&stateMux);
+  apValid = dasAutopilotStateValid;
+  apActive = gateAPActive;
+  enteredMs = driverMonitoringApEnteredMs;
+  portEXIT_CRITICAL(&stateMux);
+  if (!apValid || !apActive) return 0u;
+  return driverMonitoringDelayRemainingMsPure(delaySec, apActive, enteredMs, nowMs);
+}
+
 static bool r79DmsControlActive() {
   bool apValid, apActive;
-  nagApGateSnapshot(apValid, apActive);
+  uint32_t apEnteredMs;
+  portENTER_CRITICAL(&stateMux);
+  apValid = dasAutopilotStateValid;
+  apActive = gateAPActive;
+  apEnteredMs = driverMonitoringApEnteredMs;
+  portEXIT_CRITICAL(&stateMux);
   // 召唤会话期间 DMS 抑制整体不工作：既不叠加到 R79 帧，也不走
   // r79DmsOnlyTransmit() 单独克隆 0x3FD mux1。召唤期 DAS 报 AP 激活，
   // 否则 DMS-only 路径会绕过 R79 的召唤门继续往 0x3FD 灌 cabin-camera
@@ -601,9 +631,10 @@ static bool r79DmsControlActive() {
   summonConfirmed = gateSummoning || gateParked;
   portEXIT_CRITICAL(&stateMux);
   if (summonConfirmed) return false;
-  return driverMonitoringDisablePolicyActivePure(
+  return driverMonitoringDisablePolicyWithDelayPure(
       driverMonitoringControlSnapshot(), activeProfileDmsNagSupported(),
-      apValid, apActive);
+      apValid, apActive, driverMonitoringDelaySnapshot(), apEnteredMs,
+      (uint32_t)millis());
 }
 static volatile bool sprSeen  = false;
 static volatile bool lastAca  = false;
@@ -3201,6 +3232,11 @@ static void handle921(const uint8_t *data, uint8_t dlc) {
     wasScrollAp = dasStateApActivePure(dasAutopilotStateValid, dasAutopilotState4);
     r79ApGateObserveLocked(now);
     if (wasAp && !ap) r79PostApOffHold = true;
+    if (ap && !wasAp) {
+      driverMonitoringApEnteredMs = now ? now : 1u;
+    } else if (!ap) {
+      driverMonitoringApEnteredMs = 0u;
+    }
     gateAPActive = ap;
     gateNOAActive = noa;
     dasAutopilotState4 = dasState4;
@@ -5316,6 +5352,14 @@ static bool featureBoolPersist(const char *key, bool enabled) {
     return saved;
 }
 
+static bool featureU8Persist(const char *key, uint8_t value) {
+    Preferences p;
+    if (!p.begin("features", false)) return false;
+    const bool saved = P4_CAN_DIAG_NVS_WRITE(1, p.putUChar(key, value)) > 0u;
+    p.end();
+    return saved;
+}
+
 static bool driverMonitoringControlApply(bool enabled) {
     if (!canTxBarrierMutex) return false;
     const bool saved = featureBoolPersist("dmsDisable", enabled);
@@ -5328,6 +5372,19 @@ static bool driverMonitoringControlApply(bool enabled) {
     }
     xSemaphoreGive(canTxBarrierMutex);
     return saved;
+}
+
+static bool driverMonitoringDelayApply(uint8_t delaySec) {
+    if (!canTxBarrierMutex) return false;
+    const uint8_t sanitized = driverMonitoringDelaySanitizePure((int32_t)delaySec);
+    const bool saved = featureU8Persist("dmsDelaySec", sanitized);
+    if (!saved) return false;
+    if (xSemaphoreTake(canTxBarrierMutex, portMAX_DELAY) != pdTRUE) return false;
+    portENTER_CRITICAL(&driverMonitoringControlMux);
+    driverMonitoringDelaySec = sanitized;
+    portEXIT_CRITICAL(&driverMonitoringControlMux);
+    xSemaphoreGive(canTxBarrierMutex);
+    return true;
 }
 
 static bool isaSuppressionControlApply(bool enabled) {
@@ -5372,6 +5429,8 @@ static void featureCfgLoad() {
         featuresOpened && prefs.isKey("dmsDisable");
     const bool persistedDriverMonitoringControl =
         featuresOpened && prefs.getBool("dmsDisable", false);
+    const uint8_t persistedDriverMonitoringDelaySec =
+        featuresOpened ? prefs.getUChar("dmsDelaySec", 0u) : 0u;
     const bool legacyFeatureDriverMonitoringControl =
         featuresOpened && prefs.getBool("dmsNag43", false);
     const bool hasIsaSuppressionControl =
@@ -5423,6 +5482,10 @@ static void featureCfgLoad() {
       // to Party+Chassis must not retain an enabled-but-unreachable feature.
       doorOpenCancelEnabled = false;
     }
+    portENTER_CRITICAL(&driverMonitoringControlMux);
+    driverMonitoringDelaySec = driverMonitoringDelaySanitizePure(
+        (int32_t)persistedDriverMonitoringDelaySec);
+    portEXIT_CRITICAL(&driverMonitoringControlMux);
     if (hasDriverMonitoringControl) {
       portENTER_CRITICAL(&driverMonitoringControlMux);
       driverMonitoringDisableEnabled = persistedDriverMonitoringControl;

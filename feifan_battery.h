@@ -56,6 +56,8 @@ struct FeifanBatterySnapshot {
   uint32_t lastHvMs;
   uint32_t lastCellMs;
   uint32_t lastOdoMs;
+  uint8_t  odoBus;
+  uint32_t odoRejected;
   uint32_t socFrames;
   uint32_t rangeFrames;
   uint8_t  last292[8];
@@ -77,6 +79,10 @@ static volatile uint16_t ffBattChgMinRem = 0xFFFFu;
 static volatile uint16_t ffBattCellMaxMv = 0;
 static volatile uint16_t ffBattCellMinMv = 0;
 static volatile uint32_t ffBattOdoKmX10 = 0;
+static volatile uint8_t  ffBattOdoBus = 0xFF;
+static volatile uint32_t ffBattOdoRejected = 0;
+static volatile uint32_t ffBattOdoRejRaw = 0;
+static volatile uint32_t ffBattOdoRejRun = 0;
 static volatile uint8_t  ffBattSocBus = 0xFF;
 static volatile uint8_t  ffBattRangeBus = 0xFF;
 static volatile uint32_t ffBattLastSocMs = 0;
@@ -104,14 +110,46 @@ static inline void feifanBatteryObserve(uint8_t bus, uint16_t id, uint8_t dlc,
   if (data == nullptr || dlc < 4u) return;
 
   if (id == FF_BATT_ID_ODO) {
+    // DBC: BO_ 950 ID3B6odometer is 4 bytes. Same-ID longer frames on other
+    // buses carry different payloads; never read them as an odometer.
+    if (dlc != 4u) return;
     const uint32_t rawM = ffBattBitsLE(data, 0, 32);
-    if (rawM > 0u && rawM < 4000000000UL) {
+    // DBC VAL_ 950 Odometer3B6 4294967 "SNA"; all-ones is invalid too.
+    // 2e9 m = 2 million km, far above any real cluster.
+    if (rawM == 0u || rawM == 4294967u || rawM == 0xFFFFFFFFu ||
+        rawM > 2000000000UL) {
       portENTER_CRITICAL(&ffBattMux);
-      ffBattOdoKmX10 = (uint32_t)(rawM / 100u);
-      ffBattOdoValid = true;
-      ffBattLastOdoMs = nowMs ? nowMs : 1u;
+      ++ffBattOdoRejected;
       portEXIT_CRITICAL(&ffBattMux);
+      return;
     }
+    const uint32_t kmX10 = rawM / 100u;
+    portENTER_CRITICAL(&ffBattMux);
+    bool accept = true;
+    if (ffBattOdoValid) {
+      const uint32_t old = ffBattOdoKmX10;
+      const uint32_t diff = kmX10 > old ? kmX10 - old : old - kmX10;
+      // The odometer is monotonic and slow: >1 km between frames is impossible
+      // while driving. Reject spikes instead of flashing them on the home card.
+      if (diff > 10u) {
+        accept = false;
+        ++ffBattOdoRejected;
+        if (rawM == ffBattOdoRejRaw) ++ffBattOdoRejRun;
+        else { ffBattOdoRejRaw = rawM; ffBattOdoRejRun = 1u; }
+        // A genuinely rebased cluster (replacement/reset) repeats the same new
+        // value; after 50 consecutive identical rejects, lock onto it.
+        if (ffBattOdoRejRun >= 50u) { accept = true; ffBattOdoRejRun = 0u; }
+      } else {
+        ffBattOdoRejRun = 0u;
+      }
+    }
+    if (accept) {
+      ffBattOdoKmX10 = kmX10;
+      ffBattOdoValid = true;
+      ffBattOdoBus = bus;
+      ffBattLastOdoMs = nowMs ? nowMs : 1u;
+    }
+    portEXIT_CRITICAL(&ffBattMux);
     return;
   }
 
@@ -220,6 +258,8 @@ static inline FeifanBatterySnapshot feifanBatterySnapshot() {
   s.lastHvMs = ffBattLastHvMs;
   s.lastCellMs = ffBattLastCellMs;
   s.lastOdoMs = ffBattLastOdoMs;
+  s.odoBus = ffBattOdoBus;
+  s.odoRejected = ffBattOdoRejected;
   s.socFrames = ffBattSocFrames;
   s.rangeFrames = ffBattRangeFrames;
   memcpy(s.last292, (const void *)ffBattLast292, 8);
