@@ -116,32 +116,38 @@ int main() {
   }
   assert(lightingState.hornPulse.armedForRelease && !lightingState.hornPulse.active);
 
-  // 松手瞬间立刻激活 0x273 脉冲鸣笛，首拍 ON (d7 bit5 = 0x20)
+  // 松手瞬间立刻激活 0x3C2 MUX0 脉冲鸣笛，首拍 ON (d0 bit2 = 0x04)
   now = 3050;
   sendStockHorn(false);
   lightingService();
   assert(lightingState.hornPulse.active);
-  assert(!sent.empty() && sent.back().can_id == LIGHTING_ID_VEHICLE_CONTROL);
-  assert((sent.back().data[LIGHTING_273_D7] & LIGHTING_273_HORN_MASK) == LIGHTING_273_HORN_MASK);
+  assert(!sent.empty() && sent.back().can_id == LIGHTING_ID_VCLEFT_SWITCH);
+  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == LIGHTING_3C2_HORN_MASK);
 
-  // 70ms 后翻转为 OFF (d7 bit5 = 0x00)
-  now = 3120;
+  // 回显自身发出的 ON 帧绝不能误判为用户按喇叭取消
+  auto echoOn = sent.back();
+  now = 3060;
+  lightingObserve(P4_BODY, echoOn.can_id, echoOn.can_dlc, echoOn.data, 3, now);
+  assert(lightingState.hornPulse.active);
+
+  // 100ms 后翻转为 OFF (d0 bit2 = 0x00)
+  now = 3150;
   lightingService();
   assert(lightingState.hornPulse.active);
-  assert((sent.back().data[LIGHTING_273_D7] & LIGHTING_273_HORN_MASK) == 0x00u);
+  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0x00u);
 
-  // 再过 110ms 翻转为 ON (d7 bit5 = 0x20)
-  now = 3230;
+  // 再过 120ms 翻转为 ON (d0 bit2 = 0x04)
+  now = 3270;
   lightingService();
   assert(lightingState.hornPulse.active);
-  assert((sent.back().data[LIGHTING_273_D7] & LIGHTING_273_HORN_MASK) == LIGHTING_273_HORN_MASK);
+  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == LIGHTING_3C2_HORN_MASK);
 
-  // 再轻按一下喇叭立即取消并发送释放帧 (d7 bit5 = 0x00)
-  now = 3260;
+  // 再轻按一下喇叭（超过 25ms 或非回显）立即取消并发送释放帧 (d0 bit2 = 0x00)
+  now = 3310;
   sendStockHorn(true);
   lightingService();
   assert(!lightingState.hornPulse.active);
-  assert((sent.back().data[LIGHTING_273_D7] & LIGHTING_273_HORN_MASK) == 0x00u);
+  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0x00u);
   const size_t afterCancel = sent.size();
   now = 3350;
   sendStockHorn(false);

@@ -1879,14 +1879,14 @@ static inline bool lightingHornFlashStepPure(LightingHornFlashPure &s, bool enab
 }
 
 // ---------------------------------------------------------------------------
-// 长按 2 秒脉冲喇叭（0x273 Byte 7 Bit 5 实车通道）：
-//   长按方向盘喇叭 >= 2000 ms 后松手，模块接管 0x273 自动发出高频脉冲鸣笛
-//   （70 ms 响 / 110 ms 停），再轻按一下喇叭或满 10 秒安全上限即刻停止。
+// 长按 2 秒脉冲喇叭（0x3C2 MUX0 Byte 0 Bit 2 实车验证通道）：
+//   长按方向盘喇叭 >= 2000 ms 后松手，模块接管 0x3C2 自动发出高频脉冲鸣笛
+//   （100 ms 响 / 120 ms 停），再轻按一下喇叭或满 10 秒安全上限即刻停止。
 // ---------------------------------------------------------------------------
 
 static constexpr uint32_t LIGHTING_HORN_PULSE_HOLD_MS    = 2000u;
-static constexpr uint32_t LIGHTING_HORN_PULSE_ON_MS      = 70u;
-static constexpr uint32_t LIGHTING_HORN_PULSE_OFF_MS     = 110u;
+static constexpr uint32_t LIGHTING_HORN_PULSE_ON_MS      = 100u;
+static constexpr uint32_t LIGHTING_HORN_PULSE_OFF_MS     = 120u;
 static constexpr uint32_t LIGHTING_HORN_PULSE_MAX_RUN_MS = 10000u;
 
 struct LightingHornPulsePure {

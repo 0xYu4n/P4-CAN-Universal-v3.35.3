@@ -111,12 +111,10 @@ static void httpLightingUpdate(){
   const bool hasHornPulse=server.hasArg("hornPulse");
   const bool hasRevHazard=server.hasArg("reverseHazard");
   const bool hasHardBrakeHazard=server.hasArg("hardBrakeHazard");
-  const bool hasHornTest273=server.hasArg("hornTest273");
-  const bool hasHornTest3c2=server.hasArg("hornTest3c2");
   const bool hasTempEap=server.hasArg("tempEap");
   const bool hasEapMode=server.hasArg("eapMode");
   if(!hasAp&&!hasBrake&&!hasStrobeGesture&&!hasStrobeActive&&!hasPilotMode&&!hasRevFog&&!hasHornFlash&&!hasBurst&&
-     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog&&!hasFrontFogManual&&!hasHornPulse&&!hasRevHazard&&!hasHardBrakeHazard&&!hasHornTest273&&!hasHornTest3c2&&!hasTempEap&&!hasEapMode){
+     !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog&&!hasFrontFogManual&&!hasHornPulse&&!hasRevHazard&&!hasHardBrakeHazard&&!hasTempEap&&!hasEapMode){
     server.send(400,"application/json","{\"error\":\"no-setting\"}");return;
   }
   if(hasAp&&!lightingHttpBool("apForcedHighBeam",permission)){server.send(400,"application/json","{\"error\":\"invalid-permission\"}");return;}
@@ -165,16 +163,6 @@ static void httpLightingUpdate(){
   }
   if(hasBurst&&burstReq&&!lightingTriggerRearFogBurst()){
     server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;
-  }
-  if(hasHornTest273){
-    const int rc=lightingTriggerHornTest(false);
-    if(rc==-1){server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;}
-    if(rc==-2){server.send(409,"application/json","{\"error\":\"no-273-template\"}");return;}
-  }
-  if(hasHornTest3c2){
-    const int rc=lightingTriggerHornTest(true);
-    if(rc==-1){server.send(409,"application/json","{\"error\":\"body-tx-unsupported\"}");return;}
-    if(rc==-2){server.send(409,"application/json","{\"error\":\"no-3c2-template\"}");return;}
   }
   if(hasTempEap){
     bool tempEapReq=false;
