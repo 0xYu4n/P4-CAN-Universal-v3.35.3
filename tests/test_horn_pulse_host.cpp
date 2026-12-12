@@ -113,71 +113,111 @@ int main() {
   for (int i = 0; i <= 30; ++i) { now = 500u + static_cast<uint32_t>(i * 100); sendStockHorn(true); lightingService(); }
   now = 3700; sendStockHorn(false); lightingService();
   assert(!lightingState.hornPulse.active && sent.empty());
+  // ── 按住模式：车端按住期间每 50ms 一帧带喇叭位的 MUX0，服务每 5ms 跑一次 ──
   lightingState = {};
   lightingHornPulse = true;
+  sent.clear();
   now = 1000;
   sendStock273();
-  sendStockHorn(true);
-  lightingService();
+  auto runHeld = [&](uint32_t from, uint32_t to, bool pressed) {
+    for (uint32_t t = from; t <= to; t += 5) {
+      now = t;
+      if (t % 50 == 0) sendStockHorn(pressed);
+      lightingService();
+    }
+  };
+  // 1) 短按（1.5 秒）：完全不接管，只有原厂喇叭
+  runHeld(1000, 2500, true);
+  runHeld(2505, 2700, false);
   assert(!lightingState.hornPulse.active && sent.empty());
 
-  // 按住满 2000ms 时只 arm，尚未松手不抢发 0x273
-  for (int i = 1; i <= 20; ++i) {
-    now = 1000u + static_cast<uint32_t>(i * 100);
-    sendStockHorn(true);
-    lightingService();
-  }
-  assert(lightingState.hornPulse.armedForRelease && !lightingState.hornPulse.active);
+  // 2) 按住不足 2 秒：仍不接管
+  runHeld(3000, 4950, true);
+  assert(!lightingState.hornPulse.active && sent.empty());
 
-  // 松手瞬间立刻激活 0x3C2 MUX0 脉冲鸣笛，首拍 ON (d0 bit2 = 0x04)
-  now = 3050;
-  sendStockHorn(false);
-  lightingService();
+  // 3) 按满 2 秒：在仍按住时立刻启动，首拍为「停」（发清零帧打断原厂长鸣）
+  runHeld(4955, 5000, true);
   assert(lightingState.hornPulse.active);
   assert(!sent.empty() && sent.back().can_id == LIGHTING_ID_VCLEFT_SWITCH);
-  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == LIGHTING_3C2_HORN_MASK);
+  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0u);
+  assert(sent.back().data[1] == 0x11 && sent.back().data[7] == 0x77);  // 其余字节沿用车端模板
 
-  // 回显自身发出的 ON 帧绝不能误判为用户按喇叭取消
-  auto echoOn = sent.back();
-  now = 3060;
-  lightingObserve(P4_BODY, echoOn.can_id, echoOn.can_dlc, echoOn.data, 3, now);
-  assert(lightingState.hornPulse.active);
+  // 4) 继续按住 1.5 秒：每帧车端喇叭帧在「停」相位都被紧跟一帧清零帧；
+  //    「响」相位不重复发帧（车端帧本身就在响）；不做 20ms 周期重发
+  {
+    size_t before = sent.size();
+    uint32_t carFramesInOff = 0, offFrames = 0, onFrames = 0;
+    for (uint32_t t = 5005; t <= 6500; t += 5) {
+      now = t;
+      const bool carFrame = (t % 50 == 0);
+      const bool offPhase = lightingState.hornPulse.active && !lightingState.hornPulse.level;
+      if (carFrame) { sendStockHorn(true); if (offPhase) carFramesInOff++; }
+      const size_t n = sent.size();
+      lightingService();
+      for (size_t k = n; k < sent.size(); ++k) {
+        if (sent[k].data[0] & LIGHTING_3C2_HORN_MASK) onFrames++; else offFrames++;
+      }
+    }
+    assert(lightingState.hornPulse.active);
+    assert(offFrames >= carFramesInOff);          // 停相位里每帧车端帧后都有清零帧
+    assert(sent.size() - before < 80);            // 远少于 20ms 周期重发（1.5 s 约 75 帧）
+    assert(onFrames > 0 && offFrames > 0);        // 确实在响 / 停之间切换
+  }
 
-  // 100ms 后翻转为 OFF (d0 bit2 = 0x00)
-  now = 3150;
-  lightingService();
-  assert(lightingState.hornPulse.active);
-  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0x00u);
+  // 5) 松手：立即停止，并只发一帧释放帧，之后不再发
+  now = 6550; sendStockHorn(false); lightingService();
+  assert(!lightingState.hornPulse.active);
+  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0u);
+  {
+    const size_t afterRelease = sent.size();
+    runHeld(6555, 7500, false);
+    assert(sent.size() == afterRelease && !lightingState.hornPulse.active);
+  }
 
-  // 再过 120ms 翻转为 ON (d0 bit2 = 0x04)
-  now = 3270;
-  lightingService();
+  // 6) 松手帧若被回显过滤误吞（与我们最后的清零帧完全相同），下一帧车端松手帧仍能停下
+  runHeld(8000, 10050, true);
   assert(lightingState.hornPulse.active);
-  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == LIGHTING_3C2_HORN_MASK);
+  {
+    // 强制处于「停」相位并刚发过清零帧
+    while (lightingState.hornPulse.level) { now += 5; if (now % 50 == 0) sendStockHorn(true); lightingService(); }
+    uint8_t rel[8] = {0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77};
+    now += 3; lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_SWITCH, 8, rel, 3, now);  // 可能被当作回显
+    now += 50; lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_SWITCH, 8, rel, 3, now);
+    lightingService();
+    assert(!lightingState.hornPulse.active);
+  }
+
+  // 7) 按住超过 10 秒：停止接管，直到松手前不再重新接管；松手后可再次触发
+  runHeld(20000, 32500, true);
+  assert(!lightingState.hornPulse.active && lightingState.hornPulse.maxRunLatched);
+  runHeld(32505, 32700, false);
+  runHeld(33000, 35100, true);
+  assert(lightingState.hornPulse.active);
+  runHeld(35105, 35300, false);
+  assert(!lightingState.hornPulse.active);
+
+  // 8) 车端 MUX0 断流 600ms：无法确认仍按住，立即停止（安全优先）
+  runHeld(40000, 42100, true);
+  assert(lightingState.hornPulse.active);
+  for (uint32_t t = 42105; t <= 42800; t += 5) { now = t; lightingService(); }
+  assert(!lightingState.hornPulse.active);
 
   // 模板过期（>1500ms 未收到车端 0x3C2 MUX0）时绝不再用旧模板发帧
   {
-    LightingRuntime saved = lightingState;
-    const uint32_t savedNow = now;
     const size_t before = sent.size();
-    now = savedNow + 1600u;  // 期间没有任何车端 MUX0 帧
-    lightingService();
+    for (uint32_t t = 42805; t <= 45000; t += 5) { now = t; lightingService(); }
     assert(sent.size() == before);
-    lightingState = saved;
-    now = savedNow;
   }
 
-  // 再轻按一下喇叭（超过 25ms 或非回显）立即取消并发送释放帧 (d0 bit2 = 0x00)
-  now = 3310;
-  sendStockHorn(true);
-  lightingService();
-  assert(!lightingState.hornPulse.active);
-  assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0x00u);
-  const size_t afterCancel = sent.size();
-  now = 3350;
-  sendStockHorn(false);
-  lightingService();
-  assert(sent.size() == afterCancel);
+  // 9) 开关关闭：按住 3 秒也不接管
+  lightingHornPulse = false;
+  {
+    const size_t before = sent.size();
+    runHeld(50000, 53000, true);
+    runHeld(53005, 53200, false);
+    assert(!lightingState.hornPulse.active && sent.size() == before);
+  }
+  lightingHornPulse = true;
 
   // ── 诊断：帧间隔 / 按住时长 / 脉冲启停统计 ──
   {
@@ -197,7 +237,7 @@ int main() {
     assert(d.staleResets == 1 && d.pulseStarts == 1 && d.pulseStops == 1);
   }
 
-  // ── 复现推测的根因：车端 MUX0 帧间隔 > 600ms 时，长按 3 秒也不会启动脉冲 ──
+  // ── 车端 MUX0 帧间隔 > 600ms 时按住识别会被超时清零（安全优先），诊断能暴露原因 ──
   {
     lightingState = {};
     lightingHornDiag = {};
@@ -213,7 +253,7 @@ int main() {
     }
     now = 53100; sendStockHorn(false);  // 松开
     lightingService();
-    assert(!lightingState.hornPulse.active);      // 现有逻辑下确实不触发
+    assert(!lightingState.hornPulse.active);
     assert(lightingHornDiag.staleResets >= 1);    // 诊断能把原因暴露出来
     assert(lightingHornDiag.pulseStarts == 0);
     assert(lightingHornDiag.maxGapMs >= 1000);

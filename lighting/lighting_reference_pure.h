@@ -46,6 +46,7 @@ static constexpr uint16_t LIGHTING_ID_REAR_FOG_LAMP = 0x3E3;      // bus 1, read
 static constexpr uint16_t LIGHTING_ID_VCLEFT_LIGHT_STATUS = 0x3E2; // bus 0, Model3CAN.dbc 994
 static constexpr uint8_t  LIGHTING_3E2_FL_MAP_BTN_BYTE = 1u;
 static constexpr uint8_t  LIGHTING_3E2_FL_MAP_BTN_MASK = 0x40u;   // bit14 VCLEFT_FLMapLightSwitchPressed
+static constexpr uint8_t  LIGHTING_3E2_FR_MAP_BTN_MASK = 0x80u;   // bit15 VCLEFT_FRMapLightSwitchPressed（副驾/右侧顶灯）
 // (BODY, 0x3F5) VCFRONT_lighting - read-only. This is the car's own report of
 // what the headlights are doing, which makes it the only feedback this module
 // has: the request it writes (0x3C2 d5 bit7, 0x249 d1 bit4) is a command, and
@@ -1952,8 +1953,12 @@ static inline bool lightingHornFlashStepPure(LightingHornFlashPure &s, bool enab
 
 // ---------------------------------------------------------------------------
 // 长按 2 秒脉冲喇叭（0x3C2 MUX0 Byte 0 Bit 2 实车验证通道）：
-//   长按方向盘喇叭 >= 2000 ms 后松手，模块接管 0x3C2 自动发出高频脉冲鸣笛
-//   （100 ms 响 / 120 ms 停），再轻按一下喇叭或满 10 秒安全上限即刻停止。
+//   按住方向盘喇叭 >= 2000 ms 后，在继续按住期间由模块接管 0x3C2 打断原厂
+//   长鸣，变成高频脉冲（120 ms 停 / 100 ms 响）；一松手立即停止并发释放帧。
+//   2 秒以内的短按、正常鸣笛完全不受影响。10 秒安全上限后停止接管（喇叭
+//   回到原厂长鸣，直到松手）。
+//   车端按住期间 MUX0 每帧都带喇叭位：「停」相位里我们紧跟每一帧车端帧
+//   补发一帧清掉喇叭位的副本；「响」相位直接让车端帧生效。
 // ---------------------------------------------------------------------------
 
 static constexpr uint32_t LIGHTING_HORN_PULSE_HOLD_MS    = 2000u;
@@ -1964,10 +1969,10 @@ static constexpr uint32_t LIGHTING_HORN_PULSE_MAX_RUN_MS = 10000u;
 struct LightingHornPulsePure {
   bool prevPressed;
   bool pressed;
-  bool armedForRelease;
   bool active;
   bool level;
   bool releaseNeeded;
+  bool maxRunLatched;   // 本次按住已触达 10 秒上限：直到松手前不再重新接管
   uint32_t pressStartMs;
   uint32_t activeStartMs;
   uint32_t lastEdgeMs;
@@ -1978,6 +1983,26 @@ static inline void lightingHornPulseResetPure(LightingHornPulsePure &s) {
   s = LightingHornPulsePure{};
 }
 
+static inline void lightingHornPulseStopPure(LightingHornPulsePure &s) {
+  if (s.active) s.releaseNeeded = true;
+  s.active = false;
+  s.level = false;
+  s.activeStartMs = 0u;
+}
+
+static inline void lightingHornPulseStartPure(LightingHornPulsePure &s, uint32_t stamp) {
+  s.active = true;
+  s.level = false;          // 先进入「停」相位：立刻打断原厂长鸣，效果最明显
+  s.activeStartMs = stamp;
+  s.lastEdgeMs = stamp;
+  s.releaseNeeded = false;
+}
+
+static inline bool lightingHornPulseHeldLongPure(const LightingHornPulsePure &s, uint32_t stamp) {
+  return s.pressed && !s.maxRunLatched && s.pressStartMs != 0u &&
+         (uint32_t)(stamp - s.pressStartMs) >= LIGHTING_HORN_PULSE_HOLD_MS;
+}
+
 static inline void lightingHornPulseObservePure(LightingHornPulsePure &s, bool enabled,
                                                 bool pressedNow, bool validMux0,
                                                 uint32_t nowMs) {
@@ -1985,89 +2010,52 @@ static inline void lightingHornPulseObservePure(LightingHornPulsePure &s, bool e
   const uint32_t stamp = nowMs != 0u ? nowMs : 1u;
   s.lastMux0Ms = stamp;
   if (!enabled) {
-    if (s.active) s.releaseNeeded = true;
-    s.active = false;
-    s.armedForRelease = false;
-    s.level = false;
+    lightingHornPulseStopPure(s);
     s.pressStartMs = 0u;
-    s.activeStartMs = 0u;
+    s.maxRunLatched = false;
     s.pressed = false;
     s.prevPressed = pressedNow;
     return;
   }
   if (pressedNow && !s.prevPressed) {
-    // 若当前正在自动脉冲鸣笛，再轻按一下喇叭立即取消
-    if (s.active) {
-      s.active = false;
-      s.armedForRelease = false;
-      s.level = false;
-      s.activeStartMs = 0u;
-      s.pressStartMs = 0u;
-      s.releaseNeeded = true;
-    } else {
-      s.pressStartMs = stamp;
-      s.armedForRelease = false;
-    }
+    s.pressStartMs = stamp;
+    s.maxRunLatched = false;
   } else if (!pressedNow && s.prevPressed) {
-    // 松手瞬间：如果已按满 2 秒，立刻进入 0x273 脉冲鸣笛
-    if (!s.active && (s.armedForRelease ||
-        (s.pressStartMs != 0u && (uint32_t)(stamp - s.pressStartMs) >= LIGHTING_HORN_PULSE_HOLD_MS))) {
-      s.active = true;
-      s.armedForRelease = false;
-      s.level = true;
-      s.activeStartMs = stamp;
-      s.lastEdgeMs = stamp;
-      s.releaseNeeded = false;
-    }
+    // 松手：立即停止脉冲（含网页测试脉冲期间按过喇叭的情形）
+    lightingHornPulseStopPure(s);
     s.pressStartMs = 0u;
+    s.maxRunLatched = false;
   }
   s.pressed = pressedNow;
   s.prevPressed = pressedNow;
+  if (!s.active && lightingHornPulseHeldLongPure(s, stamp)) lightingHornPulseStartPure(s, stamp);
 }
 
 static inline bool lightingHornPulseStepPure(LightingHornPulsePure &s, bool enabled,
                                              uint32_t nowMs) {
   const uint32_t stamp = nowMs != 0u ? nowMs : 1u;
+  // 车端 MUX0 断流 >= 600 ms：无法确认仍在按住，按松手处理（安全优先）
   if (s.pressed && s.lastMux0Ms != 0u &&
       (uint32_t)(stamp - s.lastMux0Ms) >= LIGHTING_HORN_STALE_MS) {
-    const bool shouldStart = s.armedForRelease ||
-        (s.pressStartMs != 0u && (uint32_t)(stamp - s.pressStartMs) >= LIGHTING_HORN_PULSE_HOLD_MS);
     s.pressed = false;
     s.prevPressed = false;
     s.pressStartMs = 0u;
-    if (enabled && !s.active && shouldStart) {
-      s.active = true;
-      s.armedForRelease = false;
-      s.level = true;
-      s.activeStartMs = stamp;
-      s.lastEdgeMs = stamp;
-      s.releaseNeeded = false;
-    }
+    s.maxRunLatched = false;
+    lightingHornPulseStopPure(s);
   }
   if (!enabled) {
-    if (s.active) {
-      s.active = false;
-      s.level = false;
-      s.releaseNeeded = true;
-    }
-    s.armedForRelease = false;
+    lightingHornPulseStopPure(s);
     s.pressStartMs = 0u;
-    s.activeStartMs = 0u;
     return false;
   }
   if (!s.active) {
-    if (s.pressed && s.pressStartMs != 0u &&
-        (uint32_t)(stamp - s.pressStartMs) >= LIGHTING_HORN_PULSE_HOLD_MS) {
-      s.armedForRelease = true;
-    }
-    return false;
+    if (lightingHornPulseHeldLongPure(s, stamp)) lightingHornPulseStartPure(s, stamp);
+    else return false;
   }
   if (s.activeStartMs != 0u &&
       (uint32_t)(stamp - s.activeStartMs) >= LIGHTING_HORN_PULSE_MAX_RUN_MS) {
-    s.active = false;
-    s.level = false;
-    s.activeStartMs = 0u;
-    s.releaseNeeded = true;
+    lightingHornPulseStopPure(s);
+    if (s.pressed) s.maxRunLatched = true;
     return false;
   }
   const uint32_t holdMs = s.level ? LIGHTING_HORN_PULSE_ON_MS : LIGHTING_HORN_PULSE_OFF_MS;
@@ -2146,8 +2134,10 @@ static inline void lightingHornDiagStepPure(LightingHornDiagPure &d, bool wasPre
 }
 
 // ---------------------------------------------------------------------------
-// P 挡长按主驾顶棚照明灯（0x3E2 byte1 bit6）3 秒切换「本次行程临时 EAP」
-//   - 仅在 P 挡生效，行驶中绝不误触；不写 NVS，休眠断电自动恢复关闭
+// P 挡长按顶棚照明灯 3 秒切换 EAP（两侧共用同一套识别与双闪确认）
+//   - 左侧（主驾，0x3E2 bit14）：切换「本次临时」，不写 NVS，断电自动恢复
+//   - 右侧（副驾，0x3E2 bit15）：切换「每次上电自动」，写 NVS，断电保持
+//   - 仅在 P 挡生效，行驶中绝不误触
 //   - 切换成功自动通过 0x3E9 双闪反馈：开启闪 2 下，关闭闪 1 下
 // ---------------------------------------------------------------------------
 
@@ -2174,6 +2164,11 @@ static inline void lightingMapLightEapResetPure(LightingMapLightEapPure &s) {
 static inline bool lightingDecodeFlMapLightPressedPure(const uint8_t *data, uint8_t dlc) {
   return data != nullptr && dlc >= 2u &&
          ((data[LIGHTING_3E2_FL_MAP_BTN_BYTE] & LIGHTING_3E2_FL_MAP_BTN_MASK) != 0u);
+}
+
+static inline bool lightingDecodeFrMapLightPressedPure(const uint8_t *data, uint8_t dlc) {
+  return data != nullptr && dlc >= 2u &&
+         ((data[LIGHTING_3E2_FL_MAP_BTN_BYTE] & LIGHTING_3E2_FR_MAP_BTN_MASK) != 0u);
 }
 
 static inline void lightingMapLightEapObservePure(LightingMapLightEapPure &s,

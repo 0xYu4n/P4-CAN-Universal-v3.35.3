@@ -27,7 +27,8 @@ struct LightingRuntime {
   LightingHsTriplePullPure hsGesture={};
   LightingHornFlashPure horn={};
   LightingHornPulsePure hornPulse={};
-  LightingMapLightEapPure mapEap={};
+  LightingMapLightEapPure mapEap={};   // 左侧顶灯：本次临时 EAP（同时承载双闪确认）
+  LightingMapLightEapPure mapEapR={};  // 右侧顶灯：每次上电自动 EAP
   LightingBrakeSignalPure brake[2]={};
   bool brakeSeen[2]={}; uint32_t brakeMs[2]={};
   uint8_t prevPush=0, prevPull=0, beam5=0, beamD4=0, beam6=3;
@@ -55,6 +56,7 @@ struct LightingRuntime {
   bool corneringFollowPending=false, corneringAsserted=false;
   bool frontFogStrobeAsserted=false, frontFogStrobeSent=false;
   uint32_t lastBodyAttempt=0, lastStalkAttempt=0, lastVcleftAttempt=0, lastVcleftMux0Attempt=0, strobeConflicts=0;
+  bool hornFollowPending=false;    // 脉冲「停」相位：车端刚发了一帧带喇叭位的 MUX0，需立刻补发清零帧
   uint32_t hornPulseTestUntilMs=0; // 网页「测试脉冲」：跳过长按识别直接脉冲 2 秒
   uint8_t stalkEchoRing[6][4]={};
   uint32_t stalkEchoMs[6]={};
@@ -259,7 +261,7 @@ static int lightingTriggerHornPulseTest(){
     portEXIT_CRITICAL(&lightingSettingsMux);return -2;
   }
   auto &hp=lightingState.hornPulse;
-  hp.active=true;hp.level=true;hp.armedForRelease=false;hp.releaseNeeded=false;
+  hp.active=true;hp.level=true;hp.releaseNeeded=false;
   hp.activeStartMs=stamp;hp.lastEdgeMs=stamp;
   const uint32_t until=now+LIGHTING_HORN_PULSE_TEST_MS;
   lightingState.hornPulseTestUntilMs=until?until:1u;
@@ -304,7 +306,7 @@ static bool lightingSetTempEap(bool enable){
   lightingApplyEapRuntime(enable,millis(),true);
   return true;
 }
-static bool lightingSetEapMode(uint8_t mode){
+static bool lightingSetEapMode(uint8_t mode,bool ackHazard=true){
   if(mode>EAP_MODE_PERSISTENT)return false;
   const uint32_t now=millis();
   const bool wantPersist=(mode==EAP_MODE_PERSISTENT);
@@ -318,13 +320,13 @@ static bool lightingSetEapMode(uint8_t mode){
   if(!feifanEapNrSet(wantPersist,nrNote))return false;
   if(mode==EAP_MODE_SESSION){
     // NVS 已全部写为关闭；运行态由覆盖层临时打开，断电即恢复关闭。
-    lightingApplyEapRuntime(true,now,true);
+    lightingApplyEapRuntime(true,now,ackHazard);
     return true;
   }
   eapSessionOverride=EAP_OVERRIDE_NONE;
   featureCfgRuntimeRestore(next);
   if(!wantPersist)feifanEapNrApplySessionState(false,now);
-  if(wantPersist){
+  if(wantPersist&&ackHazard){
     portENTER_CRITICAL(&lightingSettingsMux);
     lightingMapLightEapStartAckPure(lightingState.mapEap,true,now);
     portEXIT_CRITICAL(&lightingSettingsMux);
@@ -400,6 +402,7 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
     if(id==0x3f6u&&dlc>=1u){s.beam6=lightingHighBeamLeftStatusPure(data);s.beam6Ms=ms;}
     if(id==LIGHTING_ID_VCLEFT_LIGHT_STATUS&&dlc>=2u){
       lightingMapLightEapObservePure(s.mapEap,lightingDecodeFlMapLightPressedPure(data,dlc),ms);
+      lightingMapLightEapObservePure(s.mapEapR,lightingDecodeFrMapLightPressedPure(data,dlc),ms);
     }
     if(id==LIGHTING_ID_VCLEFT_SWITCH&&dlc==8u){
       if(P4_LIGHTING_BODY_TX_SUPPORTED()){
@@ -415,6 +418,7 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
           lightingHornDiagObservePure(lightingHornDiag,hornPressed,data,ms);
           lightingHornFlashObservePure(s.horn,lightingHornFlash,hornPressed,true,ms);
           lightingHornPulseObservePure(s.hornPulse,lightingHornPulse||s.hornPulseTestUntilMs!=0u,hornPressed,true,ms);
+          if(s.hornPulse.active&&!s.hornPulse.level&&hornPressed)s.hornFollowPending=true;
         }
         bool hbMux1=false;
         const bool hbPressedRaw=lightingVcleftHighBeamBtnPure(data,dlc,hbMux1);
@@ -574,7 +578,7 @@ static void lightingService(){
   bool requested=false,autoHazardWant=false,wantRearFogOn=false,isBurstEdge=false,horn3e9Next=false,fogHoldOffStep=false;
   bool extBodyNext=false,wantFrontFogOn=false,touchFrontFog=false,cornerHoldOffStep=false;
   bool frontFogStrobeStep=false,frontFogStrobeRelease=false;
-  bool toggleTempEapReq=false,toggleTempEapTarget=false;
+  bool toggleTempEapReq=false,toggleTempEapTarget=false,togglePersistEapReq=false;
   portENTER_CRITICAL(&lightingSettingsMux);
   auto &s=lightingState;
   if(s.epoch!=epoch){s=LightingRuntime{};s.epoch=epoch;}
@@ -582,11 +586,12 @@ static void lightingService(){
     s.run={};s.train={};s.dynamic={};s.dynSent=false;s.horn3e9Sent=false;
     s.autoHazardSent=false;s.autoHazardActive=false;s.revHazardHoldUntilMs=0u;s.hardBrakeHazardUntilMs=0u;
     s.extBody3e9Sent=false;s.extStalk249Sent=false;s.vcleft3c2Sent=false;s.lastVcleftPullSent=false;
-    s.vcleftMux0Sent=false;s.lastVcleftMux0Level=false;s.vcleftMux0EchoPending=false;
+    s.vcleftMux0Sent=false;s.lastVcleftMux0Level=false;s.vcleftMux0EchoPending=false;s.hornFollowPending=false;
     lightingHs2ResetPure(s.hs2);s.strobeReleaseNeeded=false;
     lightingHornFlashResetPure(s.horn);
     lightingHornPulseResetPure(s.hornPulse);
     lightingMapLightEapResetPure(s.mapEap);
+    lightingMapLightEapResetPure(s.mapEapR);
     lightingExtGestureResetPure(s.ext);
     lightingCorneringResetPure(s.cornering);s.corneringFollowPending=false;s.corneringAsserted=false;
     s.frontFogStrobeAsserted=false;s.frontFogStrobeSent=false;
@@ -635,6 +640,8 @@ static void lightingService(){
       toggleTempEapTarget=!lightingEapActiveNow();
       lightingMapLightEapStartAckPure(s.mapEap,toggleTempEapTarget,now);
     }
+    // P 挡长按副驾（右侧）照明灯 3 秒切换「每次上电自动」EAP（写 NVS，在临界区外执行）
+    if(lightingMapLightEapStepPure(s.mapEapR,isParkNow,now))togglePersistEapReq=true;
     const bool eapAckHazard=lightingMapLightEapAckStepPure(s.mapEap,now);
     autoHazardWant=(lightingReverseHazard&&s.revHazardHoldUntilMs!=0u)||(lightingHardBrakeHazard&&s.hardBrakeHazardUntilMs!=0u)||eapAckHazard;
     s.autoHazardActive=autoHazardWant;
@@ -787,7 +794,14 @@ static void lightingService(){
     if(s.vcleftMux0.valid&&lightingAgeOkPure(now,s.vcleftMux0.ms,1500u)&&(hornPulseActive||hornPulseRelease)){
       const bool wantHornOn=hornPulseActive?hornPulseLevel:false;
       const bool hornFlipped=(hornPulseActive&&(wantHornOn!=s.lastVcleftMux0Level||!s.vcleftMux0Sent));
-      if(hornFlipped||hornPulseRelease||uint32_t(now-s.lastVcleftMux0Attempt)>=20u){
+      // 驾驶员正按住喇叭时车端每帧都带喇叭位：「响」相位不用补发（车端帧本身就在响），
+      // 「停」相位只紧跟车端帧补发清零帧，不做 20 ms 周期重发——否则我们的清零帧与
+      // 车端松手帧内容相同，会被回显过滤误吞，导致松手后还在脉冲。
+      const bool carHolding=(s.vcleftMux0.data[0]&LIGHTING_3C2_HORN_MASK)!=0u;
+      const bool hornFollow=hornPulseActive&&!wantHornOn&&s.hornFollowPending;
+      const bool periodicDue=!carHolding&&uint32_t(now-s.lastVcleftMux0Attempt)>=20u;
+      s.hornFollowPending=false;
+      if(hornFlipped||hornPulseRelease||hornFollow||periodicDue){
         sendVcleftMux0=true;vcleftMux0Out.can_id=LIGHTING_ID_VCLEFT_SWITCH;
         vcleftMux0Out.can_dlc=8;
         memcpy(vcleftMux0Out.data,s.vcleftMux0.data,8);
@@ -939,6 +953,14 @@ static void lightingService(){
   portEXIT_CRITICAL(&lightingSettingsMux);
   if(toggleTempEapReq){
     lightingApplyEapRuntime(toggleTempEapTarget,now,false);
+  }
+  if(togglePersistEapReq){
+    const bool persistOn=(lightingCurrentEapMode()!=EAP_MODE_PERSISTENT);
+    if(lightingSetEapMode(persistOn?EAP_MODE_PERSISTENT:EAP_MODE_OFF,false)){
+      portENTER_CRITICAL(&lightingSettingsMux);
+      lightingMapLightEapStartAckPure(lightingState.mapEap,persistOn,now);
+      portEXIT_CRITICAL(&lightingSettingsMux);
+    }
   }
   if(sendBody){
     const esp_err_t result=p4CanSendFrame(&bodyOut);

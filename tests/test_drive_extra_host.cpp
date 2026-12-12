@@ -250,6 +250,76 @@ int main() {
   assert(!lightingEapActiveNow());
   assert(lightingState.mapEap.hazardAckEdgesLeft == 2u);
 
+  // ── 7b. 测试 P 挡长按副驾（右侧）照明灯（0x3E2 byte1 bit7）3 秒切换「每次上电自动」EAP ──
+  {
+    uint8_t frOn[7] = {0x00, 0x80, 0, 0, 0, 0, 0};
+    uint8_t frOff[7] = {0x00, 0x00, 0, 0, 0, 0, 0};
+    auto holdRight = [&](uint32_t from, uint8_t gear, uint32_t ms) {
+      gear118Raw = gear;
+      now = from; gear118Ms = now;
+      lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, frOff, 3, now);
+      lightingService();
+      now = from + 100;
+      lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, frOn, 3, now);
+      for (uint32_t t = 100; t <= ms; t += 100) {
+        now = from + 100 + t; gear118Ms = now; feedBody3E9();
+        lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, frOn, 3, now);
+        lightingService();
+      }
+      now += 100; gear118Ms = now;
+      lightingObserve(P4_BODY, LIGHTING_ID_VCLEFT_LIGHT_STATUS, 7, frOff, 3, now);
+      lightingService();
+    };
+    fakeEapReboot();
+    lightingState.mapEap = {};
+    lightingState.mapEapR = {};
+    assert(lightingCurrentEapMode() == EAP_MODE_OFF);
+
+    // D 挡长按 3.5 秒：绝不触发
+    holdRight(30000, TESLA_GEAR_D, 3500);
+    assert(lightingCurrentEapMode() == EAP_MODE_OFF && !lightingEapPersistedNow());
+
+    // P 挡按 2.5 秒：未满 3 秒不触发
+    holdRight(40000, 1u, 2500);
+    assert(lightingCurrentEapMode() == EAP_MODE_OFF);
+
+    // P 挡长按 3 秒：开启「每次上电自动」，写 NVS，双闪 2 下
+    lightingState.mapEap.hazardAckEdgesLeft = 0;
+    holdRight(50000, 1u, 3000);
+    assert(lightingCurrentEapMode() == EAP_MODE_PERSISTENT && lightingEapPersistedNow());
+    assert(lightingState.mapEap.hazardAckEdgesLeft >= 3u);   // 4 边沿起步，期间已走 0-1 个边沿
+    assert(eapSessionOverride == EAP_OVERRIDE_NONE);
+
+    // 断电重启后仍保持开启
+    fakeEapReboot();
+    lightingState.mapEap = {};
+    lightingState.mapEapR = {};
+    assert(lightingCurrentEapMode() == EAP_MODE_PERSISTENT);
+
+    // 左侧临时关闭后，再按右侧：重新开启（清除临时覆盖）
+    lightingApplyEapRuntime(false, now, false);
+    assert(!lightingEapActiveNow() && lightingEapPersistedNow());
+    holdRight(60000, 1u, 3000);
+    assert(lightingCurrentEapMode() == EAP_MODE_PERSISTENT && eapSessionOverride == EAP_OVERRIDE_NONE);
+
+    // 再长按 3 秒：关闭并写 NVS，双闪 1 下；重启后仍关闭
+    lightingState.mapEap.hazardAckEdgesLeft = 0;
+    holdRight(70000, 1u, 3000);
+    assert(lightingCurrentEapMode() == EAP_MODE_OFF && !lightingEapPersistedNow());
+    assert(lightingState.mapEap.hazardAckEdgesLeft >= 1u && lightingState.mapEap.hazardAckEdgesLeft <= 2u);
+    fakeEapReboot();
+    assert(lightingCurrentEapMode() == EAP_MODE_OFF);
+
+    // 一次长按只切换一次（按住 7 秒不会来回切）
+    holdRight(80000, 1u, 7000);
+    assert(lightingCurrentEapMode() == EAP_MODE_PERSISTENT);
+    holdRight(90000, 1u, 3000);
+    assert(lightingCurrentEapMode() == EAP_MODE_OFF);
+    fakeEapReboot();
+    lightingState.mapEap = {};
+    lightingState.mapEapR = {};
+  }
+
   // ── 8. 测试 EAP 三挡模式（0=关闭, 1=本次临时, 2=每次上电自动）──
   assert(lightingSetEapMode(1u) && lightingCurrentEapMode() == 1u && !lightingEapPersistedNow());
   assert(lightingSetEapMode(2u) && lightingCurrentEapMode() == 2u && lightingEapPersistedNow());
