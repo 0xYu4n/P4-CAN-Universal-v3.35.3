@@ -714,6 +714,8 @@ static void httpFeifanGauge() {
   jw.u32("cellDeltaMv", (bat.cellMaxMv >= bat.cellMinMv) ? (uint32_t)(bat.cellMaxMv - bat.cellMinMv) : 0u);
   jw.boolean("odoValid", bat.odoValid);
   jw.fixed("odometerKm", (int32_t)bat.odometerKmX10, 1);
+  jw.u32("odoBus", bat.odoBus);
+  jw.u32("odoRejected", bat.odoRejected);
   jw.endObject();
 
   jw.finish();

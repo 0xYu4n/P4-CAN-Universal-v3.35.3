@@ -240,7 +240,7 @@ class PrearmTracker {
     for(uint8_t signal:core)
       if(!require(signal)) return out;
     if(c.requireSeatbelt&&!require(Buckle)) return out;
-    if(in.gear!=1&&in.gear!=2&&in.gear!=4) {out.reason=Reason::GearInvalid;return out;}
+    if(in.gear<1||in.gear>4) {out.reason=Reason::GearInvalid;return out;}
     if(in.driverBrake!=1&&in.driverBrake!=2) {out.reason=Reason::BrakeInvalid;return out;}
     if(speedRaw(in.tracks[Speed].frame.data)==4095) {out.reason=Reason::SpeedInvalid;return out;}
     const int speed=in.speedCentiKph<0?-in.speedCentiKph:in.speedCentiKph;
@@ -342,7 +342,7 @@ class BrakeSteeringTracker {
     }
     if(brakeHoldStartMs_==0) brakeHoldStartMs_=now;
     if(brakeEpoch!=epoch_) {reset(); out.reason=Reason::BrakeReleased; return out;}
-    if(in.gear!=1&&in.gear!=2&&in.gear!=4) {
+    if(in.gear<1||in.gear>4) {
       reset(); parkLockout_=false; out.reason=Reason::GearInvalid; return out;
     }
     if(in.gear!=gear_) {
@@ -359,7 +359,7 @@ class BrakeSteeringTracker {
     if(in.gear==1&&parkLockout_) {
       out.reason=used_?Reason::BrakeActionUsed:Reason::WaitWheel; return out;
     }
-    const bool enabled=in.gear==1?c.parkSteeringFallback:c.steeringFallback;
+    const bool enabled=(in.gear==1)?c.parkSteeringFallback:(in.gear==3?(c.steeringFallback||c.parkSteeringFallback):c.steeringFallback);
     if(!enabled) {out.reason=Reason::WaitWheel; return out;}
     if(c.creepMode) {
       if(in.brakeRodMmX100>=0&&in.brakeRodMmX100<800) {
@@ -401,7 +401,7 @@ class BrakeSteeringTracker {
       }
       used_=true;
       out.ready=true; out.reason=Reason::CandidateReady;
-      if(in.gear==1) {
+      if(in.gear==1||in.gear==3) {
         if(dir>0) {
           out.candidate=Candidate::Forward; out.rule="P_LEFT_TORQUE_TO_D";
         } else {
@@ -432,7 +432,7 @@ class BrakeSteeringTracker {
     const uint32_t age=now-in.tracks[Steering].frame.observedMs;
     out.remainingMs=age<kFreshMs?kFreshMs-age:0;
     const int magnitude=out.wheelDeltaDeci<0?-out.wheelDeltaDeci:out.wheelDeltaDeci;
-    const int threshold=10*int(in.gear==1?c.pConfirmDeg:c.drConfirmDeg);
+    const int threshold=10*int((in.gear==1||in.gear==3)?c.pConfirmDeg:c.drConfirmDeg);
     const bool triggered=(magnitude>=threshold);
     if(!triggered) {out.reason=Reason::WaitWheel; return out;}
     if(in.gear==1&&!c.parkSteeringCalibrated) {
@@ -440,7 +440,7 @@ class BrakeSteeringTracker {
     }
     used_=true;
     out.ready=true; out.reason=Reason::CandidateReady;
-    if(in.gear==1) {
+    if(in.gear==1||in.gear==3) {
       const bool left=(out.wheelDeltaDeci<0);
       if(left!=c.parkSteeringLeftIsNegative) {
         out.candidate=Candidate::Reverse; out.rule="P_RIGHT_STEERING_TO_R";
@@ -542,7 +542,7 @@ inline Gate gate(const Inputs &in,uint32_t now,const Config &config) {
     const uint32_t signalFreshMs=(in.gear==1&&(s==Front||s==Rear))?kParkRadarFreshMs:kFreshMs;
     if(now-t.frame.observedMs>=signalFreshMs) return {false,Reason::Stale,s};
   }
-  if(in.gear!=1&&in.gear!=2&&in.gear!=4) return {false,Reason::GearInvalid,Gear};
+  if(in.gear<1||in.gear>4) return {false,Reason::GearInvalid,Gear};
   if(in.driverBrake==0||in.driverBrake==3) return {false,Reason::BrakeInvalid,Brake};
   if(in.driverBrake!=2||in.brakeApply!=1) return {false,Reason::BrakeReleased,Brake};
   if(in.accelRaw==255) return {false,Reason::AcceleratorInvalid,Gear};

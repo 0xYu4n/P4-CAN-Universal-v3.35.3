@@ -59,12 +59,20 @@ struct LightingRuntime {
   uint8_t stalkEchoRing[6][4]={};
   uint32_t stalkEchoMs[6]={};
   uint8_t stalkEchoHead=0;
+  // ── SCCM 计数器分类 / 回环判定（amen.17，借自 t2can PR #47）──────────
+  uint8_t stalkSccmCounter=0;        // 最近一次确认来自车端的 0x249 计数器
+  bool stalkSccmCounterValid=false;
+  bool lastStalkSentIdle=false;      // 我方最后一帧 0x249 是否不带指令
+  uint32_t stalkAccepted=0;          // 通过过滤的 0x249 帧数（车端 + 无害待机帧）
+  uint32_t stalkEchoDropped=0;       // 被判为回环丢弃的 0x249 帧数
+  uint32_t stalkStaleSkips=0;        // 爆闪因模板过期暂停发送的 tick 数
 };
 static portMUX_TYPE lightingSettingsMux=portMUX_INITIALIZER_UNLOCKED;
 static LightingRuntime lightingState;
 static bool lightingPermission=false;
 static uint8_t lightingBrakeMode=0;
 static bool lightingStrobeGesture=false;
+static uint16_t lightingHsStepMs=(uint16_t)LIGHTING_HS_STEP_DEFAULT_MS; // 相邻拉/按最大间隔，网页可设
 static uint8_t lightingPilotMode=0; // 0=off, 1=20x burst/gesture, 2=1Hz pilot pulse, 3=steady pilot
 static bool lightingReverseRearFog=false;
 static bool lightingHornFlash=false;
@@ -91,8 +99,9 @@ static bool lightingApSnapshot(uint32_t now) {
   return valid && ms!=0u && lightingApGateActivePure(ap,valid,state,ms,now);
 }
 static void lightingSettingsLoad(){
-  Preferences p;uint32_t raw=0, ext=0;
-  if(p.begin("features",true)){raw=p.getUInt("lighting",0);ext=p.getUInt("lighting_ext",0);p.end();}
+  Preferences p;uint32_t raw=0, ext=0, hsStep=LIGHTING_HS_STEP_DEFAULT_MS;
+  if(p.begin("features",true)){raw=p.getUInt("lighting",0);ext=p.getUInt("lighting_ext",0);hsStep=p.getUInt("hsStepMs",LIGHTING_HS_STEP_DEFAULT_MS);p.end();}
+  lightingHsStepMs=(uint16_t)lightingHsStepSanitizePure(hsStep);
   if((raw&~0x3FFu)==0u&&(raw&0x100u)&&((raw>>1)&3u)<=2u){
     lightingPermission=(raw&1u)!=0;
     lightingBrakeMode=(raw>>1)&3u;
@@ -140,6 +149,22 @@ static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCou
     lightingHornPulse=hornPulse;
     lightingReverseHazard=reverseHazard;
     lightingHardBrakeHazard=hardBrakeHazard;
+    portEXIT_CRITICAL(&lightingSettingsMux);
+  }
+  xSemaphoreGive(canTxBarrierMutex);return saved;
+}
+static bool lightingHsStepSave(uint32_t ms){
+  ms=lightingHsStepSanitizePure(ms);
+  if(!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
+  Preferences p;bool saved=false;
+  if(p.begin("features",false)){
+    saved=p.putUInt("hsStepMs",ms)==sizeof(uint32_t)&&p.getUInt("hsStepMs",0)==ms;
+    p.end();
+  }
+  if(saved){
+    portENTER_CRITICAL(&lightingSettingsMux);
+    if(ms!=lightingHsStepMs)lightingHsTriplePullResetPure(lightingState.hsGesture);
+    lightingHsStepMs=(uint16_t)ms;
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
   xSemaphoreGive(canTxBarrierMutex);return saved;
@@ -401,19 +426,21 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
           const bool wasHbPressed=s.ext.pressed;
           lightingExtGestureFeedPure(s.ext,lightingStalklessGesture,lightingDoubleFlashCount,hbPressed,ms);
           if(activeTurnSignalVariant!=TURN_SIGNAL_STALK){
-            if(lightingPermission&&ap&&hbPressed&&!wasHbPressed){
-              lightingAp1RunStepPure(s.run,true,true,true,ms);
-            }
+            bool strobeDisarmedThisPress=false;
             if(lightingStrobeGesture){
               const bool pullEdge=hbPressed&&!wasHbPressed;
-              const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,pullEdge,s.hs2.armed,s.hs2.armedAtMs);
+              const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,pullEdge,s.hs2.armed,s.hs2.armedAtMs,lightingHsStepMs);
               if(act==LIGHTING_HS_ACTION_ARM){
                 lightingHs2ArmAtPure(s.hs2,ms);
                 s.strobeReleaseNeeded=false;
               }else if(act==LIGHTING_HS_ACTION_DISARM){
                 if(s.hs2.pull)s.strobeReleaseNeeded=true;
                 lightingHs2DisarmPure(s.hs2);
+                strobeDisarmedThisPress=true;
               }
+            }
+            if(lightingPermission&&ap&&hbPressed&&!wasHbPressed&&!strobeDisarmedThisPress){
+              lightingAp1RunStepPure(s.run,true,true,true,ms);
             }
           }
         }
@@ -452,18 +479,42 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
       auto &t=id==0x249u?s.stalk:s.body;
       const bool stalk=id==0x249u;
       bool echo=false;
+      bool carCounter=false;
+      bool ringHit=false;
+      uint8_t counter=0;
       if(stalk){
+        counter=(uint8_t)(data[1]&15u);
+        const bool idleDir=lighting249CarriesNoCommandPure(data);
         for(uint8_t ei=0;ei<6u;++ei){
           if(s.stalkEchoMs[ei]!=0u&&lightingAgeOkPure(ms,s.stalkEchoMs[ei],699u)&&memcmp(data,s.stalkEchoRing[ei],4)==0){
-            echo=true;break;
+            ringHit=true;break;
           }
         }
+        // 只有「待机方向」的车端帧参与计数器分类：爆闪族发送时永远避开车端
+        // 后续 3 个计数（lighting249TxCounterPure），所以落在 +1/+2 上的待机帧
+        // 必然是车端的。PULL/PUSH 帧不进这个通道，回环判定与原来完全一致，
+        // AP 远光补推那串 PUSH（计数器连续 +1）因此不受影响。
+        carCounter=lighting249IsCarCounterPure(counter,s.stalkSccmCounterValid,s.stalkSccmCounter)&&idleDir;
+        if(!carCounter){
+          // 我方最后一帧若是待机帧，它与车端待机帧逐字节同形且不携带任何指令：
+          // 当成回环丢掉只会让模板过期（爆闪断流）并把 prevPull 卡在 PULL 上
+          // （下一次拉拨杆不成上升沿，手势少计一次）。这种帧一律放行。
+          const bool idleExempt=s.lastStalkSentIdle&&idleDir;
+          if(!idleExempt&&ringHit)echo=true;
+        }
+        if(echo)s.stalkEchoDropped++;
       }else{
         echo=t.sent&&lightingAgeOkPure(ms,t.sentMs,199u)&&memcmp(data,t.last,6)==0;
       }
       const bool checksum=stalk?data[0]==leftStalkChecksumPure(data,data[1]&15u):data[7]==teslaAdditiveChecksumPure(0x3e9u,data);
       if(!echo&&checksum){
         t.valid=true;t.ms=ms;memcpy(t.data,data,dlc);
+        if(stalk){
+          s.stalkAccepted++;
+          // 计数器基线只跟随「不是我方回环」的帧：首帧建立、车端跳计数时的
+          // 自愈都靠这一条，否则基线一旦落后就再也认不出车端帧。
+          if(!ringHit){s.stalkSccmCounter=counter;s.stalkSccmCounterValid=true;}
+        }
         if(!stalk||(s.train.left==0&&!s.hs2.armed&&!s.strobeReleaseNeeded))t.counter=stalk?(data[1]&15u):(data[6]>>4);
         if(stalk){
           const uint8_t dir=(data[1]>>4)&3u;
@@ -475,7 +526,7 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
           }
           if(P4_LIGHTING_BODY_TX_SUPPORTED()&&lightingStrobeGesture&&activeTurnSignalVariant==TURN_SIGNAL_STALK){
             const bool pullEdge=(dir==LIGHTING_249_HIGH_BEAM_PULL&&s.prevPull!=LIGHTING_249_HIGH_BEAM_PULL);
-            const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,pullEdge,s.hs2.armed,s.hs2.armedAtMs);
+            const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,pullEdge,s.hs2.armed,s.hs2.armedAtMs,lightingHsStepMs);
             if(act==LIGHTING_HS_ACTION_ARM){
               lightingHs2ArmAtPure(s.hs2,ms);
               s.strobeReleaseNeeded=false;
@@ -599,6 +650,9 @@ static void lightingService(){
     const bool stalkReady=stalkFresh&&stalkIdle;
     const bool stalkReadyAp1=stalkFresh&&(stalkIdle||s.train.left>0u);
     const bool strobeActive=s.hs2.armed&&isStalkCar;
+    // 模板过期时爆闪只是暂停发送（armed 保留，车端帧回来即续），这里只记账：
+    // 面板上能区分「没发出去」和「我们把自己的帧过滤掉了」。
+    if(strobeActive&&!stalkReady&&transport)s.stalkStaleSkips++;
     const bool strobeOwns=strobeActive||s.strobeReleaseNeeded||ext249Active||(isStalkCar&&s.ext.releaseNeeded);
     const uint8_t owner249=lighting249OwnerPure(strobeOwns,hornOwns249,train);
     if((strobeOwns||hornOwns249)&&train)s.strobeConflicts++;
@@ -610,7 +664,7 @@ static void lightingService(){
         const bool flipped=(pullLevel!=s.lastStrobePullSent);
         if(flipped||uint32_t(now-s.lastStalkAttempt)>=20u){
           sendStalk=true;stalkTarget=STALK_STROBE;stalkOut.can_id=0x249u;stalkOut.can_dlc=4;memcpy(stalkOut.data,s.stalk.data,4);
-          stalkCounter=(s.stalk.counter+1u)&15u;
+          stalkCounter=lighting249TxCounterPure((uint8_t)((s.stalk.counter+1u)&15u),s.stalkSccmCounterValid,s.stalkSccmCounter);
           stalkOut.data[1]=(stalkOut.data[1]&0xc0u)|(pullLevel?LIGHTING_249_PULL_BIT:0x00u)|stalkCounter;
           stalkOut.data[0]=leftStalkChecksumPure(stalkOut.data,stalkCounter);
           s.lastStalkAttempt=now;s.lastStrobePullSent=pullLevel;
@@ -618,7 +672,7 @@ static void lightingService(){
       }else if(s.strobeReleaseNeeded){
         if(uint32_t(now-s.lastStalkAttempt)>=10u){
           sendStalk=true;stalkTarget=STALK_STROBE_REL;stalkOut.can_id=0x249u;stalkOut.can_dlc=4;memcpy(stalkOut.data,s.stalk.data,4);
-          stalkCounter=(s.stalk.counter+1u)&15u;stalkOut.data[1]=(stalkOut.data[1]&0xc0u)|stalkCounter;
+          stalkCounter=lighting249TxCounterPure((uint8_t)((s.stalk.counter+1u)&15u),s.stalkSccmCounterValid,s.stalkSccmCounter);stalkOut.data[1]=(stalkOut.data[1]&0xc0u)|stalkCounter;
           stalkOut.data[0]=leftStalkChecksumPure(stalkOut.data,stalkCounter);s.lastStalkAttempt=now;
         }
       }else if(ext249Active){
@@ -626,7 +680,7 @@ static void lightingService(){
         const bool flipped=(pullLevel!=s.lastExtPullSent);
         if(flipped||uint32_t(now-s.lastStalkAttempt)>=20u){
           sendStalk=true;stalkTarget=STALK_EXT;stalkOut.can_id=0x249u;stalkOut.can_dlc=4;memcpy(stalkOut.data,s.stalk.data,4);
-          stalkCounter=(s.stalk.counter+1u)&15u;
+          stalkCounter=lighting249TxCounterPure((uint8_t)((s.stalk.counter+1u)&15u),s.stalkSccmCounterValid,s.stalkSccmCounter);
           stalkOut.data[1]=(stalkOut.data[1]&0xc0u)|(pullLevel?LIGHTING_249_PULL_BIT:0x00u)|stalkCounter;
           stalkOut.data[0]=leftStalkChecksumPure(stalkOut.data,stalkCounter);
           s.lastStalkAttempt=now;s.lastExtPullSent=pullLevel;s.extStalk249Sent=true;
@@ -634,7 +688,7 @@ static void lightingService(){
       }else if(s.ext.releaseNeeded){
         if(uint32_t(now-s.lastStalkAttempt)>=10u){
           sendStalk=true;stalkTarget=STALK_EXT_REL;stalkOut.can_id=0x249u;stalkOut.can_dlc=4;memcpy(stalkOut.data,s.stalk.data,4);
-          stalkCounter=(s.stalk.counter+1u)&15u;stalkOut.data[1]=(stalkOut.data[1]&0xc0u)|stalkCounter;
+          stalkCounter=lighting249TxCounterPure((uint8_t)((s.stalk.counter+1u)&15u),s.stalkSccmCounterValid,s.stalkSccmCounter);stalkOut.data[1]=(stalkOut.data[1]&0xc0u)|stalkCounter;
           stalkOut.data[0]=leftStalkChecksumPure(stalkOut.data,stalkCounter);s.lastStalkAttempt=now;
         }
       }
@@ -642,14 +696,14 @@ static void lightingService(){
       if(!hornActiveNow&&s.horn.releaseNeeded&&lightingAgeOkPure(now,s.stalk.ms,800u)){
         if(uint32_t(now-s.lastStalkAttempt)>=10u){
           sendStalk=true;stalkTarget=STALK_HORN_REL;stalkOut.can_id=0x249u;stalkOut.can_dlc=4;memcpy(stalkOut.data,s.stalk.data,4);
-          stalkCounter=(s.stalk.counter+1u)&15u;stalkOut.data[1]=(stalkOut.data[1]&0xc0u)|stalkCounter;
+          stalkCounter=lighting249TxCounterPure((uint8_t)((s.stalk.counter+1u)&15u),s.stalkSccmCounterValid,s.stalkSccmCounter);stalkOut.data[1]=(stalkOut.data[1]&0xc0u)|stalkCounter;
           stalkOut.data[0]=leftStalkChecksumPure(stalkOut.data,stalkCounter);s.lastStalkAttempt=now;
         }
       }else if(hornActiveNow&&lightingAgeOkPure(now,s.stalk.ms,300u)){
         const bool flipped=(hornPullLevel!=s.lastHornPullSent);
         if(flipped||uint32_t(now-s.lastStalkAttempt)>=20u){
           sendStalk=true;stalkTarget=STALK_HORN;stalkOut.can_id=0x249u;stalkOut.can_dlc=4;memcpy(stalkOut.data,s.stalk.data,4);
-          stalkCounter=(s.stalk.counter+1u)&15u;
+          stalkCounter=lighting249TxCounterPure((uint8_t)((s.stalk.counter+1u)&15u),s.stalkSccmCounterValid,s.stalkSccmCounter);
           stalkOut.data[1]=(stalkOut.data[1]&0xc0u)|(hornPullLevel?LIGHTING_249_PULL_BIT:0x00u)|stalkCounter;
           stalkOut.data[0]=leftStalkChecksumPure(stalkOut.data,stalkCounter);
           s.lastStalkAttempt=now;s.lastHornPullSent=hornPullLevel;
@@ -700,10 +754,11 @@ static void lightingService(){
       bodyOut.data[7]=teslaAdditiveChecksumPure(0x3e9u,bodyOut.data);s.lastBodyAttempt=now;
     }
 
-    // B2) 无拨杆车型 0x3C2 VCLEFT_switchStatus MUX1 高光按键注入（支持日间/非AP远光闪灯、爆闪、双按与长按锁存）
+    // B2) 无拨杆车型 0x3C2 VCLEFT_switchStatus MUX1 高光按键注入（支持日间/非AP远光闪灯、爆闪、双按、长按锁存与 AP 强制远光补发）
     if(!isStalkCar&&!blinkerBusy&&s.vcleftMux1.valid&&lightingAgeOkPure(now,s.vcleftMux1.ms,1500u)){
-      const bool vcWantOn=bodyStrobeActive?bodyStrobeLevel:s.ext.latchedHighBeam;
-      const bool vcActive=bodyStrobeActive||s.ext.latchedHighBeam;
+      const bool apBeamNeed3c2=(lightingPermission&&ap&&s.run.running)&&!lit;
+      const bool vcWantOn=bodyStrobeActive?bodyStrobeLevel:(s.ext.latchedHighBeam||apBeamNeed3c2);
+      const bool vcActive=bodyStrobeActive||s.ext.latchedHighBeam||apBeamNeed3c2;
       const bool vcRelease=(!vcActive&&s.vcleft3c2Sent);
       const bool vcFlipped=(vcActive&&(vcWantOn!=s.lastVcleftPullSent||!s.vcleft3c2Sent));
       if((vcActive||vcRelease)&&(vcFlipped||uint32_t(now-s.lastVcleftAttempt)>=20u)){
@@ -924,6 +979,7 @@ static void lightingService(){
     if(result==ESP_OK){
       lightingTxOk++;
       s.stalk.counter=stalkCounter;s.stalk.sent=true;s.stalk.sentMs=now;memcpy(s.stalk.last,stalkOut.data,stalkOut.can_dlc);
+      s.lastStalkSentIdle=((stalkOut.data[1]>>4)&3u)==LIGHTING_249_HIGH_BEAM_IDLE;
       memcpy(s.stalkEchoRing[s.stalkEchoHead],stalkOut.data,4);
       s.stalkEchoMs[s.stalkEchoHead]=now?now:1u;
       s.stalkEchoHead=(uint8_t)((s.stalkEchoHead+1u)%6u);

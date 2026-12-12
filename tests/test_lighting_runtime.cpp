@@ -22,13 +22,28 @@ void vTaskDelay(int){}
 struct CanFrame{uint32_t can_id=0;uint8_t can_dlc=0,bus=0,data[8]={};};
 std::vector<CanFrame> sent;bool txSuccess=true;
 int p4CanSendFrame(const CanFrame*f){assert(held);sent.push_back(*f);return txSuccess?0:-1;}
-uint32_t savedConfig=0;bool writeOk=true;
-struct Preferences{bool begin(const char*,bool){return true;}uint32_t getUInt(const char*,uint32_t){return savedConfig;}size_t putUInt(const char*,uint32_t v){if(!writeOk)return 0;savedConfig=v;return 4;}void end(){}};
+std::map<std::string,uint32_t> nvsStore;bool writeOk=true;
+struct Preferences{bool begin(const char*,bool){return true;}uint32_t getUInt(const char*k,uint32_t d){auto it=nvsStore.find(k);return it==nvsStore.end()?d:it->second;}size_t putUInt(const char*k,uint32_t v){if(!writeOk)return 0;nvsStore[k]=v;return 4;}void end(){}};
+// 桩：lighting_runtime.h 依赖挡位枚举与车身快照（本测试不覆盖这两条通路）。
+enum{TESLA_GEAR_INVALID=0,TESLA_GEAR_P=1,TESLA_GEAR_R=2,TESLA_GEAR_N=3,TESLA_GEAR_D=4,TESLA_GEAR_SNA=7};
+struct FeifanBodySnapshot{
+  bool valid102=false,valid103=false,valid2E1=false,valid25D=false,valid3F5=false,valid129=false;
+  uint32_t last102Ms=0,last103Ms=0,last2E1Ms=0,last25DMs=0,last3F5Ms=0,last129Ms=0;
+  bool flOpen=false,frOpen=false,rlOpen=false,rrOpen=false;
+  bool frunkOpen=false,trunkOpen=false,chargePortOpen=false;
+  bool mirrorsFolded=false;
+  uint8_t mirrorFoldRaw=0;
+  bool lowBeamOn=false,highBeamOn=false,frontFogOn=false,hazardOn=false;
+  bool turnLeftOn=false,turnRightOn=false;
+  int16_t steeringDeciDeg=0;
+};
+static FeifanBodySnapshot feifanBodySnapshot(){return FeifanBodySnapshot{};}
+#include "fakes/eap_settings_fake.h"
 #include "runtime_gate_pure.h"
 #include "lighting/lighting_runtime.h"
 struct String:std::string{using std::string::string;String(std::string s):std::string(s){}int toInt()const{return std::stoi(*this);}};
 struct{std::map<std::string,String> args;int status=0;bool hasArg(const char*k){return args.count(k);}String arg(const char*k){return args[k];}void send(int code,const char*,const String&){status=code;}}server;
-struct JsonWriterArduino{JsonWriterArduino(String&){}void boolean(const char*,bool){}void u32(const char*,uint32_t){}void finish(){}};
+struct JsonWriterArduino{JsonWriterArduino(String&){}void boolean(const char*,bool){}void u32(const char*,uint32_t){}void string(const char*,const char*){}void finish(){}};
 bool httpBoolArg(const char*k,bool &out){auto v=server.arg(k);if(v!="0"&&v!="1")return false;out=v=="1";return true;}
 #include "lighting/lighting_web.h"
 void fresh(){lastDASStatusMillis=gear118Ms=nagCtx.lastVehicleSpeedMs=now;}
@@ -56,7 +71,9 @@ int main(){
  }
  assert(pushes==4);
  // Second driver PUSH after echo guard stops ALL high-beam writes.
- now=1100;fresh();stalk(0);stalk(2);assert(!lightingState.run.running);auto n=sent.size();lightingService();assert(sent.size()==n);
+ now=1100;fresh();stalk(0);stalk(2);assert(!lightingState.run.running);auto n=sent.size();lightingService();
+ // amen.16 起：停止时补一帧 0x3E9 释放帧（远光请求位清零），之后不再发帧。
+ assert(sent.size()==n+1&&sent.back().can_id==0x3e9&&(sent.back().data[1]&0x18)==0);n=sent.size();lightingService();assert(sent.size()==n);
  now+=600;fresh();stalk(0);stalk(2);assert(lightingState.run.running);gateAPActive=false;lightingService();assert(!lightingState.run.running);
  // Stale AP and missing timestamps close the gate.
  gateAPActive=true;lastDASStatusMillis=0;assert(!lightingApSnapshot(now));lastDASStatusMillis=100;now=4000;assert(!lightingApSnapshot(now));
@@ -78,6 +95,103 @@ int main(){
  // Reject malformed frames and never arm the saved permission on stalkless profiles.
  reset();uint8_t bad[8]={};lightingObserve(0,0x249,3,bad,3,now);lightingObserve(0,0x249,4,bad,3,now);lightingObserve(0,0x3e9,8,bad,3,now);assert(!lightingState.stalk.valid&&!lightingState.body.valid);
  lightingSettingsSave(true,0);activeTurnSignalVariant=2;stalk(2);body();lightingService();assert(!lightingState.run.running&&sent.empty());activeTurnSignalVariant=1;
+ // Stalkless: AP forced high beam drives 0x3E9 + 0x3C2 MUX1 until 0x3F5 reports lit,
+ // and disarming strobe does not toggle AP forced high beam.
+ reset();activeTurnSignalVariant=2;lightingSettingsSaveAll(true,0,true,0,false,false);body();
+ {uint8_t c2[8]={0x01,0,0,0,0,0,0,0};lightingObserve(0,0x3c2,8,c2,3,now);}
+ now+=10;fresh();
+ {uint8_t c2p[8]={0x01,0,0,0,0,0x80,0,0};lightingObserve(0,0x3c2,8,c2p,3,now);}
+ assert(lightingState.run.running);
+ now+=10;fresh();lightingService();
+ assert(sent.size()>=2);
+ bool saw3e9=false,saw3c2=false;
+ for(const auto &f:sent){
+  if(f.can_id==0x3e9&&(f.data[1]&0x18)==0x10)saw3e9=true;
+  if(f.can_id==0x3c2&&(f.data[5]&0xc0)==0x80)saw3c2=true;
+ }
+ assert(saw3e9&&saw3c2);
+ // Once 0x3F5 confirms high beam is lit, 0x3C2 releases while 0x3E9 holds.
+ {uint8_t lit3f5[8]={0,0,0,0,0x20,0,0,0};lightingObserve(0,0x3f5,8,lit3f5,3,now);}
+ sent.clear();now+=25;fresh();lightingService();
+ assert(sent.size()==2&&sent[0].can_id==0x3e9&&sent[1].can_id==0x3c2&&(sent[1].data[5]&0xc0)==0);
+ // Disarming strobe via 0x3C2 press must not flip s.run.running.
+ lightingSetStrobeActive(true);lightingState.hs2.armedAtMs=now;
+ now+=700;fresh();
+ {uint8_t c2r[8]={0x01,0,0,0,0,0,0,0};lightingObserve(0,0x3c2,8,c2r,3,now);}
+ {uint8_t c2p[8]={0x01,0,0,0,0,0x80,0,0};lightingObserve(0,0x3c2,8,c2p,3,now);}
+ assert(!lightingState.hs2.armed&&lightingState.run.running);
+ activeTurnSignalVariant=1;
+ // Stalk strobe gesture: "two pulls, pause, two pulls" must NOT arm; only three
+ // consecutive quick pulls arm, and the pull right after arming is swallowed.
+ reset();lightingSettingsSaveAll(false,0,true,0,false,false);body();stalk(0);
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=600;fresh();stalk(0);stalk(1);
+ now+=200;fresh();stalk(0);stalk(1);
+ assert(!lightingState.hs2.armed);
+ lightingHsTriplePullResetPure(lightingState.hsGesture);
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=200;fresh();stalk(0);stalk(1);
+ assert(lightingState.hs2.armed);
+ now+=200;fresh();stalk(0);stalk(1);
+ assert(lightingState.hs2.armed);
+ lightingHs2DisarmPure(lightingState.hs2);lightingHsTriplePullResetPure(lightingState.hsGesture);lightingState.strobeReleaseNeeded=false;
+ // Owner-configurable gap: at 800 ms the 2+2 pattern arms again; API validates range.
+ assert(lightingHsStepSave(800));
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=200;fresh();stalk(0);stalk(1);
+ now+=600;fresh();stalk(0);stalk(1);
+ assert(lightingState.hs2.armed);
+ lightingHs2DisarmPure(lightingState.hs2);lightingHsTriplePullResetPure(lightingState.hsGesture);lightingState.strobeReleaseNeeded=false;
+ server.args={{"hsStepMs","90"}};httpLightingUpdate();assert(server.status==400);
+ server.args={{"hsStepMs","junk"}};httpLightingUpdate();assert(server.status==400);
+ server.args={{"hsStepMs","600"}};httpLightingUpdate();assert(server.status==200&&lightingHsStepMs==600);
+ assert(lightingHsStepSave(400));
+ // ── PR #47 回归（amen.17）───────────────────────────────────────────
+ // 10 Hz SCCM 自由计数器 + 70 ms 爆闪：车端待机帧的计数器会落在我们最近发出
+ // 的几帧上，旧实现按字节全等把它们当回环丢掉 → 模板过期、爆闪断流、
+ // prevPull 卡在 PULL。新实现按计数器分类，车端帧一帧都不能丢。
+ {
+  reset();activeTurnSignalVariant=1;lightingSettingsSaveAll(false,0,true,0,false,false);body();
+  uint8_t carCnt=3;
+  auto sccm=[&](uint8_t dir){
+   uint8_t d[4]={0,0xb0,0,0x31};
+   d[1]=(uint8_t)((dir<<4)|carCnt);
+   d[0]=leftStalkChecksumPure(d,carCnt);
+   lightingObserve(0,0x249,4,d,3,now);
+   carCnt=(uint8_t)((carCnt+1u)&15u);
+  };
+  // 三连拉 arm（每次拉之间有回位帧，计数器连续）。
+  for(int i=0;i<3;i++){sccm(0);now+=100;fresh();sccm(1);now+=100;fresh();}
+  assert(lightingState.hs2.armed);
+  const uint32_t acceptedBefore=lightingState.stalkAccepted;
+  const uint32_t droppedBefore=lightingState.stalkEchoDropped;
+  const size_t sentBefore=sent.size();
+  // 3 秒车端 10 Hz 待机流；爆闪应保持 armed 并持续翻转，不自行停。
+  for(int step=0;step<300;step++){
+   now+=10;fresh();
+   if(step%10==9)sccm(0);
+   lightingService();
+  }
+  int strobeFrames=0;
+  for(size_t i=sentBefore;i<sent.size();i++)
+   if(sent[i].can_id==0x249u&&sent[i].bus==0u)strobeFrames++;
+  assert(lightingState.hs2.armed);
+  assert(strobeFrames>=20);
+  assert(lightingState.stalkEchoDropped==droppedBefore);
+  assert(lightingState.stalkAccepted-acceptedBefore>=28);
+  assert(lightingState.stalkSccmCounterValid&&lightingState.stalkSccmCounter==((carCnt+15)&15));
+  // 单拉停火，随后立刻三连拉重新 arm（旧实现在这里会漏掉上升沿）。
+  sccm(1);now+=100;fresh();lightingService();
+  assert(!lightingState.hs2.armed);
+  now+=100;fresh();lightingService();
+  sccm(0);now+=100;fresh();sccm(1);now+=100;fresh();
+  sccm(0);now+=100;fresh();sccm(1);now+=100;fresh();
+  sccm(0);now+=100;fresh();sccm(1);
+  assert(lightingState.hs2.armed);
+  lightingHs2DisarmPure(lightingState.hs2);
+ }
  // Persistent settings, failed saves and strict API validation.
  assert(lightingSettingsSave(true,2));lightingPermission=false;lightingBrakeMode=0;lightingSettingsLoad();assert(lightingPermission&&lightingBrakeMode==2);
  writeOk=false;assert(!lightingSettingsSave(false,0)&&lightingPermission&&lightingBrakeMode==2);writeOk=true;
