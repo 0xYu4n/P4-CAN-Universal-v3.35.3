@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-p4-16m:
+  build-p4:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -34,16 +34,41 @@ jobs:
           arduino-cli core install esp32:esp32@3.3.12 || arduino-cli core install esp32:esp32
           arduino-cli core list
 
-      - name: Compile ESP32-P4 (postv3 / 16MB Flash - OTA & Full Flash)
+      - name: Compile ESP32-P4 (postv3 / 16MB + 32MB Flash - OTA & Full Flash)
         run: |
-          FQBN="esp32:esp32:esp32p4:ChipVariant=postv3,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=qio"
-          mkdir -p build_out release_ota release_full release_all
-          arduino-cli compile --fqbn "$FQBN" --output-dir build_out .
-          cp build_out/P4-CAN-Universal-v3.35.3.ino.bin release_ota/P4-CAN-Universal-v3.35.3-OTA.bin
-          cp build_out/P4-CAN-Universal-v3.35.3.ino.merged.bin release_full/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin
-          cp release_ota/P4-CAN-Universal-v3.35.3-OTA.bin release_all/
-          cp release_full/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin release_all/
-          ls -lh release_all/
+          BASE="esp32:esp32:esp32p4:ChipVariant=postv3,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc,FlashMode=qio"
+          mkdir -p release_ota release_full release_all
+          # 16MB: same partition layout as 32MB package, so one OTA image serves both
+          arduino-cli compile --fqbn "$BASE,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB" --output-dir build_16m .
+          # 32MB: bootloader header declares 32MB, partition layout unchanged
+          arduino-cli compile --fqbn "$BASE,FlashSize=32M,PartitionScheme=app3M_fat9M_16MB" --output-dir build_32m .
+          # Reference only (old amen 32MB layout) to check OTA compatibility; not published
+          arduino-cli compile --fqbn "$BASE,FlashSize=32M,PartitionScheme=app5M_fat24M_32MB" --output-dir build_32m_app5m .
+          cp build_16m/P4-CAN-Universal-v3.35.3.ino.bin release_ota/P4-CAN-Universal-v3.35.3-OTA.bin
+          cp build_16m/P4-CAN-Universal-v3.35.3.ino.merged.bin release_full/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin
+          cp build_32m/P4-CAN-Universal-v3.35.3.ino.merged.bin release_full/P4-CAN-Universal-v3.35.3-FULL-32M.merged.bin
+          cp release_ota/*.bin release_full/*.bin release_all/
+          ls -l release_all/
+
+      - name: Compare OTA images across flash sizes
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          names = {
+            "16M/app3M": "build_16m/P4-CAN-Universal-v3.35.3.ino.bin",
+            "32M/app3M": "build_32m/P4-CAN-Universal-v3.35.3.ino.bin",
+            "32M/app5M": "build_32m_app5m/P4-CAN-Universal-v3.35.3.ino.bin",
+          }
+          data = {k: open(v, "rb").read() for k, v in names.items()}
+          ref = data["16M/app3M"]
+          for k, d in data.items():
+              diff = [i for i in range(min(len(d), len(ref))) if d[i] != ref[i]]
+              print(f"{k}: size={len(d)} hdr[3]=0x{d[3]:02x} sha256={hashlib.sha256(d).hexdigest()[:16]} "
+                    f"len_delta={len(d)-len(ref)} diff_bytes={len(diff)} first_offsets={diff[:12]}")
+          for k in ("16M", "32M"):
+              m = open(f"build_{k.lower()}/P4-CAN-Universal-v3.35.3.ino.merged.bin", "rb").read()
+              print(f"merged {k}: size={len(m)} bootloader@0x2000 hdr[3]=0x{m[0x2003]:02x}")
+          PY
 
       - name: Upload OTA firmware package
         uses: actions/upload-artifact@v4
@@ -59,9 +84,16 @@ jobs:
           path: release_full/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin
           if-no-files-found: error
 
-      - name: Upload Combined (OTA + FULL-16M) package
+      - name: Upload FULL-32M firmware package
         uses: actions/upload-artifact@v4
         with:
-          name: P4-CAN-Universal-v3.35.3-ALL-16M
+          name: P4-CAN-Universal-v3.35.3-FULL-32M
+          path: release_full/P4-CAN-Universal-v3.35.3-FULL-32M.merged.bin
+          if-no-files-found: error
+
+      - name: Upload Combined (OTA + FULL-16M + FULL-32M) package
+        uses: actions/upload-artifact@v4
+        with:
+          name: P4-CAN-Universal-v3.35.3-ALL
           path: release_all/*
           if-no-files-found: error
