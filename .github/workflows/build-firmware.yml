@@ -65,6 +65,23 @@ jobs:
               diff = [i for i in range(min(len(d), len(ref))) if d[i] != ref[i]]
               print(f"{k}: size={len(d)} hdr[3]=0x{d[3]:02x} sha256={hashlib.sha256(d).hexdigest()[:16]} "
                     f"len_delta={len(d)-len(ref)} diff_bytes={len(diff)} first_offsets={diff[:12]}")
+          def ranges(idx):
+              out = []
+              for i in idx:
+                  if out and i == out[-1][1] + 1: out[-1][1] = i
+                  else: out.append([i, i])
+              return out
+          def segs(d):
+              n = d[1]; off = 24; res = []
+              for _ in range(n):
+                  addr = int.from_bytes(d[off:off+4], "little"); ln = int.from_bytes(d[off+4:off+8], "little")
+                  res.append((off + 8, ln, addr)); off += 8 + ln
+              return res
+          for k in ("32M/app3M", "32M/app5M"):
+              d = data[k]; idx = [i for i in range(len(ref)) if d[i] != ref[i]]
+              for lo, hi in ranges(idx):
+                  seg = next((f"seg@0x{a:08x}+0x{lo-o:x}" for o, l, a in segs(ref) if o <= lo < o + l), "hdr/tail")
+                  print(f"  {k} diff 0x{lo:06x}-0x{hi:06x} ({hi-lo+1}B) {seg} ref={ref[lo:hi+1][:16].hex()} new={d[lo:hi+1][:16].hex()}")
           for k in ("16M", "32M"):
               m = open(f"build_{k.lower()}/P4-CAN-Universal-v3.35.3.ino.merged.bin", "rb").read()
               print(f"merged {k}: size={len(m)} bootloader@0x2000 hdr[3]=0x{m[0x2003]:02x}")
