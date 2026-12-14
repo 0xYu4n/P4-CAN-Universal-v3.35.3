@@ -1,3 +1,12 @@
+# P4-CAN Universal v3.35.3 · Custom Fork — 2026-12-14（custom.15 / c15）
+
+发布形态补齐 32MB 板（固件功能与 c14 相同）：
+
+- **新增 32MB 全量线刷包** `P4-CAN-Universal-v3.35.3-FULL-32M.merged.bin`（33,554,432 B，bootloader 头声明 32 MB）。与 16M 包同一条 `app3M_fat9M_16MB` 分区布局，与上游 stable.1 的分包方式一致。
+- **OTA 包一份通用**：CI 分别以 `FlashSize=16M` / `32M`（以及旧 `app5M_fat24M_32MB` 布局）编译后逐字节对比 OTA 镜像，程序代码段完全相同，仅镜像头 flash 大小字节、内嵌编译时间 / FQBN 字符串与末尾校验不同。固件只使用前 16 MB 内的 app / NVS 分区，不访问 FAT 分区，因此 32MB 板（含旧 32MB 分区布局）可直接网页 OTA。
+- 不提供单独的 32M 头 OTA 包：16MB 板误刷会因头部声明大于实际容量而无法启动。
+- CI：每次推送同时产出 OTA / FULL-16M / FULL-32M 三个包；README 说明 16MB / 32MB 板分别用哪个全量包。
+
 # P4-CAN Universal v3.35.3 · Custom Fork — 2026-12-12（custom.14 / c14）
 
 按实车反馈调整脉冲喇叭与 EAP 顶灯手势：
