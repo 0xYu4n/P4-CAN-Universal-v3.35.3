@@ -87,6 +87,10 @@ static bool lightingFrontFogManual=false;
 static bool lightingHornPulse=false; // 默认关闭：长按喇叭 2 秒是常见的正常警示动作
 // 脉冲喇叭实车诊断：独立于 lightingState，不随 CAN epoch 重置，开机后累计。
 static LightingHornDiagPure lightingHornDiag={};
+// 顶灯诊断：0x3E2 / 0x3E3 原始字节与「开机/清零后变化过的位」，用于确认实车顶灯按键位
+struct LightingMapDiag{uint8_t last[2][8];uint8_t toggled[2][8];uint8_t bus[2];uint8_t dlc[2];uint32_t frames[2];
+  uint32_t flPress,frPress,flMaxHoldMs,frMaxHoldMs;uint32_t flStartMs,frStartMs;bool flPrev,frPrev;};
+static LightingMapDiag lightingMapDiag={};
 static bool lightingReverseHazard=false;
 static bool lightingHardBrakeHazard=false;
 static uint32_t lightingTxOk=0,lightingTxFail=0;
@@ -400,6 +404,19 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
       s.cornering.lampMs=ms?ms:1u;
     }
     if(id==0x3f6u&&dlc>=1u){s.beam6=lightingHighBeamLeftStatusPure(data);s.beam6Ms=ms;}
+    if((id==LIGHTING_ID_VCLEFT_LIGHT_STATUS||id==LIGHTING_ID_REAR_FOG_LAMP)&&dlc>=1u){
+      auto &md=lightingMapDiag;const uint8_t k=id==LIGHTING_ID_VCLEFT_LIGHT_STATUS?0u:1u;
+      if(md.frames[k]!=0u)for(uint8_t i=0;i<dlc;++i)md.toggled[k][i]|=(uint8_t)(md.last[k][i]^data[i]);
+      memcpy(md.last[k],data,dlc);md.dlc[k]=dlc;md.bus[k]=bus;md.frames[k]++;
+      if(k==0u&&dlc>=2u){
+        const bool fl=lightingDecodeFlMapLightPressedPure(data,dlc),fr=lightingDecodeFrMapLightPressedPure(data,dlc);
+        if(fl&&!md.flPrev){md.flPress++;md.flStartMs=ms?ms:1u;}
+        if(fl&&md.flStartMs&&(uint32_t)(ms-md.flStartMs)>md.flMaxHoldMs)md.flMaxHoldMs=(uint32_t)(ms-md.flStartMs);
+        if(fr&&!md.frPrev){md.frPress++;md.frStartMs=ms?ms:1u;}
+        if(fr&&md.frStartMs&&(uint32_t)(ms-md.frStartMs)>md.frMaxHoldMs)md.frMaxHoldMs=(uint32_t)(ms-md.frStartMs);
+        md.flPrev=fl;md.frPrev=fr;
+      }
+    }
     if(id==LIGHTING_ID_VCLEFT_LIGHT_STATUS&&dlc>=2u){
       lightingMapLightEapObservePure(s.mapEap,lightingDecodeFlMapLightPressedPure(data,dlc),ms);
       lightingMapLightEapObservePure(s.mapEapR,lightingDecodeFrMapLightPressedPure(data,dlc),ms);

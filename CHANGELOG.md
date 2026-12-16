@@ -1,3 +1,10 @@
+# P4-CAN Universal v3.35.3 · Custom Fork — 2026-12-16（custom.16 / c16）
+
+实车反馈「P 挡长按右侧顶灯 3 秒没有反应」，本版加诊断定位顶灯按键位（手势逻辑不变）：
+
+- **新增「顶灯诊断」**（设置 → 灯光功能，`/api/lighting/stats` 的 `map*` 字段）：显示左 / 右顶灯按下次数与最长按住时长；`0x3E2`（VCLEFT_lightStatus）与 `0x3E3`（VCRIGHT_lightStatus）的帧数、来源总线、当前原始字节，以及开机 / 清零后**变化过的位**。「清零」按钮（`/api/lighting/update?mapDiagReset=1`）清掉变化位与计数，便于单独按一次右顶灯观察。
+- 目前右顶灯按 DBC 读取 `0x3E2` bit15（`VCLEFT_FRMapLightSwitchPressed`）；若焕新款实车该位不变，按诊断结果改到正确的位。
+
 # P4-CAN Universal v3.35.3 · Custom Fork — 2026-12-14（custom.15 / c15）
 
 发布形态补齐 32MB 板（固件功能与 c14 相同）：
