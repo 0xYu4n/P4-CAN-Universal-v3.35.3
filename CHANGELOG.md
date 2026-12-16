@@ -1,9 +1,11 @@
 # P4-CAN Universal v3.35.3 · Custom Fork — 2026-12-16（custom.16 / c16）
 
-实车反馈「P 挡长按右侧顶灯 3 秒没有反应」，本版加诊断定位顶灯按键位（手势逻辑不变）：
+修复「P 挡长按右侧顶灯 3 秒没有反应」（c14 引入）：
 
-- **新增「顶灯诊断」**（设置 → 灯光功能，`/api/lighting/stats` 的 `map*` 字段）：显示左 / 右顶灯按下次数与最长按住时长；`0x3E2`（VCLEFT_lightStatus）与 `0x3E3`（VCRIGHT_lightStatus）的帧数、来源总线、当前原始字节，以及开机 / 清零后**变化过的位**。「清零」按钮（`/api/lighting/update?mapDiagReset=1`）清掉变化位与计数，便于单独按一次右顶灯观察。
-- 目前右顶灯按 DBC 读取 `0x3E2` bit15（`VCLEFT_FRMapLightSwitchPressed`）；若焕新款实车该位不变，按诊断结果改到正确的位。
+- **根因**：右顶灯手势在灯光任务 `lightingService()` 持有 `canTxBarrierMutex` 期间调用 `lightingSetEapMode()`，其中 `serviceSettingsSetRestore()` 需要再取同一把非递归锁，100 ms 超时后返回失败，所以既不切换 EAP 也不双闪。左顶灯走的是只改运行态的路径，不取锁，因此正常。按键位本身无误（`0x3E2` bit15 `VCLEFT_FRMapLightSwitchPressed`，2026.26 车机 DBC 同样定义）。
+- **修复**：把「每次上电自动」的切换挪到释放 `canTxBarrierMutex` 之后执行（`lighting/lighting_runtime.h`）。
+- **防半开状态**：`lightingSetEapMode()` 若在写完 `features/cfg3282` 后某一步失败，回滚已写入的 NVS，不再留下「banned/restore 已开、0x331 免重启未开」的状态。c14/c15 上按过右顶灯的车，NVS 里可能残留这种状态：升级后在网页把「高速 EAP 模式」重新选一次即可同步。
+- 测试：测试替身 `serviceSettingsSetRestore` 与真实实现一样要取 `canTxBarrierMutex`，旧代码在 `test_drive_extra_host` 7b 会直接断言失败。
 
 # P4-CAN Universal v3.35.3 · Custom Fork — 2026-12-14（custom.15 / c15）
 

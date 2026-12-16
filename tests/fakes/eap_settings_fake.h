@@ -48,6 +48,9 @@ bool serviceSettingsRestoreSnapshot() { return chinaRestoreEnabled; }
 bool serviceSettingsRestoreNvsSnapshot() { return nvsChinaRestore; }
 void serviceSettingsSetRestoreMemoryOnly(bool enabled) { chinaRestoreEnabled = enabled; }
 bool serviceSettingsSetRestore(bool enabled) {
+  // 与真实实现一致：需要拿 canTxBarrierMutex（非递归），持锁调用会失败
+  if (!xSemaphoreTake(canTxBarrierMutex, 100)) return false;
+  xSemaphoreGive(canTxBarrierMutex);
   if (!writeOk) return false;
   nvsChinaRestore = enabled;
   chinaRestoreEnabled = enabled;

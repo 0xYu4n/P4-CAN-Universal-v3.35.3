@@ -87,10 +87,6 @@ static bool lightingFrontFogManual=false;
 static bool lightingHornPulse=false; // 默认关闭：长按喇叭 2 秒是常见的正常警示动作
 // 脉冲喇叭实车诊断：独立于 lightingState，不随 CAN epoch 重置，开机后累计。
 static LightingHornDiagPure lightingHornDiag={};
-// 顶灯诊断：0x3E2 / 0x3E3 原始字节与「开机/清零后变化过的位」，用于确认实车顶灯按键位
-struct LightingMapDiag{uint8_t last[2][8];uint8_t toggled[2][8];uint8_t bus[2];uint8_t dlc[2];uint32_t frames[2];
-  uint32_t flPress,frPress,flMaxHoldMs,frMaxHoldMs;uint32_t flStartMs,frStartMs;bool flPrev,frPrev;};
-static LightingMapDiag lightingMapDiag={};
 static bool lightingReverseHazard=false;
 static bool lightingHardBrakeHazard=false;
 static uint32_t lightingTxOk=0,lightingTxFail=0;
@@ -316,12 +312,17 @@ static bool lightingSetEapMode(uint8_t mode,bool ackHazard=true){
   const bool wantPersist=(mode==EAP_MODE_PERSISTENT);
   // 先写 NVS（快照在覆盖期间自动取 NVS 原值，只改 banned/restore 两项）。
   FeatureCfgSnapshot next=featureCfgRuntimeSnapshot();
+  FeatureCfgSnapshot prev=next;
+  prev.banned=featureCfgNvsBanned;
+  prev.restore=featureCfgNvsRestore;
+  const bool prevChina=serviceSettingsRestoreNvsSnapshot();
   next.banned=wantPersist;
   next.restore=wantPersist;
   if(!featureCfgPersistCandidate(next))return false;
-  if(!serviceSettingsSetRestore(wantPersist))return false;
+  // 后续任一步失败：把已写入的 NVS 回滚，避免「banned/restore 已开、0x331 免重启未开」的半开状态
+  if(!serviceSettingsSetRestore(wantPersist)){featureCfgPersistCandidate(prev);return false;}
   const char *nrNote=nullptr;
-  if(!feifanEapNrSet(wantPersist,nrNote))return false;
+  if(!feifanEapNrSet(wantPersist,nrNote)){featureCfgPersistCandidate(prev);serviceSettingsSetRestore(prevChina);return false;}
   if(mode==EAP_MODE_SESSION){
     // NVS 已全部写为关闭；运行态由覆盖层临时打开，断电即恢复关闭。
     lightingApplyEapRuntime(true,now,ackHazard);
@@ -404,19 +405,6 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
       s.cornering.lampMs=ms?ms:1u;
     }
     if(id==0x3f6u&&dlc>=1u){s.beam6=lightingHighBeamLeftStatusPure(data);s.beam6Ms=ms;}
-    if((id==LIGHTING_ID_VCLEFT_LIGHT_STATUS||id==LIGHTING_ID_REAR_FOG_LAMP)&&dlc>=1u){
-      auto &md=lightingMapDiag;const uint8_t k=id==LIGHTING_ID_VCLEFT_LIGHT_STATUS?0u:1u;
-      if(md.frames[k]!=0u)for(uint8_t i=0;i<dlc;++i)md.toggled[k][i]|=(uint8_t)(md.last[k][i]^data[i]);
-      memcpy(md.last[k],data,dlc);md.dlc[k]=dlc;md.bus[k]=bus;md.frames[k]++;
-      if(k==0u&&dlc>=2u){
-        const bool fl=lightingDecodeFlMapLightPressedPure(data,dlc),fr=lightingDecodeFrMapLightPressedPure(data,dlc);
-        if(fl&&!md.flPrev){md.flPress++;md.flStartMs=ms?ms:1u;}
-        if(fl&&md.flStartMs&&(uint32_t)(ms-md.flStartMs)>md.flMaxHoldMs)md.flMaxHoldMs=(uint32_t)(ms-md.flStartMs);
-        if(fr&&!md.frPrev){md.frPress++;md.frStartMs=ms?ms:1u;}
-        if(fr&&md.frStartMs&&(uint32_t)(ms-md.frStartMs)>md.frMaxHoldMs)md.frMaxHoldMs=(uint32_t)(ms-md.frStartMs);
-        md.flPrev=fl;md.frPrev=fr;
-      }
-    }
     if(id==LIGHTING_ID_VCLEFT_LIGHT_STATUS&&dlc>=2u){
       lightingMapLightEapObservePure(s.mapEap,lightingDecodeFlMapLightPressedPure(data,dlc),ms);
       lightingMapLightEapObservePure(s.mapEapR,lightingDecodeFrMapLightPressedPure(data,dlc),ms);
@@ -971,14 +959,6 @@ static void lightingService(){
   if(toggleTempEapReq){
     lightingApplyEapRuntime(toggleTempEapTarget,now,false);
   }
-  if(togglePersistEapReq){
-    const bool persistOn=(lightingCurrentEapMode()!=EAP_MODE_PERSISTENT);
-    if(lightingSetEapMode(persistOn?EAP_MODE_PERSISTENT:EAP_MODE_OFF,false)){
-      portENTER_CRITICAL(&lightingSettingsMux);
-      lightingMapLightEapStartAckPure(lightingState.mapEap,persistOn,now);
-      portEXIT_CRITICAL(&lightingSettingsMux);
-    }
-  }
   if(sendBody){
     const esp_err_t result=p4CanSendFrame(&bodyOut);
     portENTER_CRITICAL(&lightingSettingsMux);
@@ -1072,6 +1052,16 @@ static void lightingService(){
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
   xSemaphoreGive(canTxBarrierMutex);
+  // 右顶灯「每次上电自动」必须在释放 canTxBarrierMutex 之后执行：
+  // lightingSetEapMode → serviceSettingsSetRestore 会再取同一把（非递归）锁，持锁调用必然超时失败。
+  if(togglePersistEapReq){
+    const bool persistOn=(lightingCurrentEapMode()!=EAP_MODE_PERSISTENT);
+    if(lightingSetEapMode(persistOn?EAP_MODE_PERSISTENT:EAP_MODE_OFF,false)){
+      portENTER_CRITICAL(&lightingSettingsMux);
+      lightingMapLightEapStartAckPure(lightingState.mapEap,persistOn,now);
+      portEXIT_CRITICAL(&lightingSettingsMux);
+    }
+  }
 }
 static void lightingTask(void*){for(;;){lightingService();
 #ifdef DRIVE_EXTRA_RUNTIME_READY

@@ -48,8 +48,6 @@ static void httpLightingStats(){
   const bool hornTemplateFresh=lightingState.vcleftMux0.valid&&lightingAgeOkPure(now,lightingState.vcleftMux0.ms,1500u);
   const uint32_t hornTemplateAgeMs=lightingState.vcleftMux0.valid?(uint32_t)(now-lightingState.vcleftMux0.ms):0xFFFFFFFFu;
   const bool hornPulseTesting=lightingState.hornPulseTestUntilMs!=0u;
-  const LightingMapDiag md=lightingMapDiag;
-  const bool mapRPressed=lightingState.mapEapR.pressed,mapLPressed=lightingState.mapEap.pressed;
   portEXIT_CRITICAL(&lightingSettingsMux);
   String json;JsonWriterArduino jw(json);jw.boolean("ok",true);jw.boolean("apForcedHighBeam",permission);
   jw.u32("dynamicBrakeMode",brakeMode);jw.boolean("running",running);jw.boolean("apActive",lightingApSnapshot(now));
@@ -79,15 +77,6 @@ static void httpLightingStats(){
     for(uint8_t k=0;k<2u&&k<hd.distinctCount;++k)
       for(uint8_t i=0;i<8u;++i)snprintf(hex[k]+i*2,3,"%02X",hd.distinct[k][i]);
     jw.string("hornMux0Latest",hex[0]);jw.string("hornMux0Previous",hex[1]);
-  }
-  {
-    // 顶灯诊断
-    char raw[2][17]={{0},{0}},tog[2][17]={{0},{0}};
-    for(uint8_t k=0;k<2u;++k)for(uint8_t i=0;i<md.dlc[k]&&i<8u;++i){snprintf(raw[k]+i*2,3,"%02X",md.last[k][i]);snprintf(tog[k]+i*2,3,"%02X",md.toggled[k][i]);}
-    jw.u32("map3e2Frames",md.frames[0]);jw.u32("map3e2Bus",md.bus[0]);jw.string("map3e2Raw",raw[0]);jw.string("map3e2Toggled",tog[0]);
-    jw.u32("map3e3Frames",md.frames[1]);jw.u32("map3e3Bus",md.bus[1]);jw.string("map3e3Raw",raw[1]);jw.string("map3e3Toggled",tog[1]);
-    jw.u32("mapFlPress",md.flPress);jw.u32("mapFlMaxHoldMs",md.flMaxHoldMs);jw.boolean("mapFlPressed",mapLPressed);
-    jw.u32("mapFrPress",md.frPress);jw.u32("mapFrMaxHoldMs",md.frMaxHoldMs);jw.boolean("mapFrPressed",mapRPressed);
   }
   jw.boolean("reverseHazard",reverseHazard);
   jw.boolean("hardBrakeHazard",hardBrakeHazard);
@@ -155,13 +144,6 @@ static void httpLightingUpdate(){
   const bool hasTempEap=server.hasArg("tempEap");
   const bool hasEapMode=server.hasArg("eapMode");
   const bool hasHornPulseTest=server.hasArg("hornPulseTest");
-  if(server.hasArg("mapDiagReset")){
-    portENTER_CRITICAL(&lightingSettingsMux);
-    memset(lightingMapDiag.toggled,0,sizeof(lightingMapDiag.toggled));
-    lightingMapDiag.flPress=lightingMapDiag.frPress=lightingMapDiag.flMaxHoldMs=lightingMapDiag.frMaxHoldMs=0u;
-    portEXIT_CRITICAL(&lightingSettingsMux);
-    httpLightingStats();return;
-  }
   if(!hasAp&&!hasBrake&&!hasStrobeGesture&&!hasHsStep&&!hasStrobeActive&&!hasPilotMode&&!hasRevFog&&!hasHornFlash&&!hasBurst&&
      !hasStalklessGesture&&!hasDoubleFlash&&!hasLowBeamFollow&&!hasFrontFogFollow&&!hasCorneringFog&&!hasFrontFogManual&&!hasHornPulse&&!hasRevHazard&&!hasHardBrakeHazard&&!hasTempEap&&!hasEapMode&&!hasHornPulseTest){
     server.send(400,"application/json","{\"error\":\"no-setting\"}");return;
