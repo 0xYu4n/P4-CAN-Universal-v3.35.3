@@ -1,3 +1,11 @@
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-18（amen.20）
+
+- 移植 `06066060606060/P4can-universal-unlock`（`Prerealease/summon_range_unlock.h`）召唤距离诊断字段到 `amen` 测试版通道（`summon_range_unlock_pure.h`、`vehicle_logic.h`、`can_runtime.h`、`web_api.h`、`dashboard_source.html`、`index_html.h`、`dashboard_demo.html`）：
+  - 新增 28/29-bit 有符号小端坐标解码（`summonRangeCoordsDecodePure`）、等距圆柱米级距离计算（`summonRangeDistanceMPure`）及 8 字节 HEX 格式化（`summonRangeFormatHexPure`）。
+  - `summonRangeObserve3DC` 现同步缓存有效 `0x3DC` 目标点坐标与时间戳，`summonRangeObserve3DBAndFollow` 记录原厂 `0x3DB` 实测间隔 `carGapMs`。
+  - `/api/summon-range-unlock/config` 在保留原有字段基础上新增 `goalValid`、`carAgeMs`、`goalM`（车↔0x3DC 目标点距离）、`stockM`（车↔原厂 0x3DB 手机坐标距离）、`outM`（车↔我方发出 0x3DB 距离）、`carGapMs`、`carHex`、`inHex`、`outHex`，前端「解锁召唤距离」描述栏同步实时显示距离与间隔摘要。
+- 版本号更新为 `v3.35.3-amen.20`。
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-11（amen.19）
 
 - 自动换挡整体回退到 amen.17 的行为（`automatic_shift/gear_hint_v12_live_pure.h`、`gear_shift_pure.h`、`gear_shift_runtime.h`、`gear_shift_web.h` 全部还原为 a1178aa 的版本）：撤销手动换挡后的 20 秒屏蔽、撤销 D↔R 的「先回中央 ±5°」前置条件、`driveReverseConfirmDeg` 默认值回到 30°，拒绝原因与 `STEERING_REARM_REQUIRED` 一并移除，`/api/smartshift/stats` 不再输出 `manualShiftHold` / `manualShiftRemainMs` / `manualShiftCount`。

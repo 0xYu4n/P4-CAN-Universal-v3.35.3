@@ -1,5 +1,7 @@
 #pragma once
+#include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 static constexpr uint16_t SUMMON_RANGE_CAR_POS_ID = 0x309u;
@@ -60,4 +62,53 @@ static inline bool summonRangeApplyPure(const uint8_t carPos[8],
   memcpy(out, carPos, 7u);
   out[7] = (uint8_t)((stockPhone[7] & 0xFEu) | (carPos[7] & 0x01u));
   return true;
+}
+
+// Decode 0x309 / 0x3DB / 0x3DC signed LE coordinates (1e-6 deg):
+// lat = bits 0..27 (28-bit two's complement), lon = bits 28..56 (29-bit two's complement).
+static inline bool summonRangeCoordsDecodePure(const uint8_t data[8],
+                                               int32_t &latE6,
+                                               int32_t &lonE6) {
+  if (!data) return false;
+  uint64_t raw = 0u;
+  for (uint8_t i = 0u; i < 8u; ++i) {
+    raw |= ((uint64_t)data[i]) << (8u * i);
+  }
+  uint32_t latRaw = (uint32_t)(raw & 0x0FFFFFFFull);
+  if ((latRaw & 0x08000000u) != 0u) latRaw |= 0xF0000000u;
+  uint32_t lonRaw = (uint32_t)((raw >> 28u) & 0x1FFFFFFFull);
+  if ((lonRaw & 0x10000000u) != 0u) lonRaw |= 0xE0000000u;
+  latE6 = (int32_t)latRaw;
+  lonE6 = (int32_t)lonRaw;
+  return true;
+}
+
+// Planar equirectangular distance in meters for 1e-6 deg coordinates, capped at 20000 m.
+static inline int32_t summonRangeDistanceMPure(int32_t lat1E6,
+                                               int32_t lon1E6,
+                                               int32_t lat2E6,
+                                               int32_t lon2E6) {
+  constexpr float kDegToRad = 0.0174532925f;
+  const float dLat = (float)(lat2E6 - lat1E6) * 1e-6f;
+  const float dLon = (float)(lon2E6 - lon1E6) * 1e-6f;
+  const float cosLat = cosf((float)lat1E6 * 1e-6f * kDegToRad);
+  const float mLat = dLat * 111320.0f;
+  const float mLon = dLon * 111320.0f * cosLat;
+  const float dist = sqrtf(mLat * mLat + mLon * mLon);
+  if (dist > 20000.0f) return 20000;
+  return (int32_t)(dist + 0.5f);
+}
+
+static inline void summonRangeFormatHexPure(const uint8_t data[8],
+                                            bool valid,
+                                            char out[17]) {
+  if (!out) return;
+  if (!valid || !data) {
+    out[0] = '\0';
+    return;
+  }
+  for (uint8_t i = 0u; i < 8u; ++i) {
+    snprintf(out + (i * 2u), 3u, "%02X", data[i]);
+  }
+  out[16] = '\0';
 }

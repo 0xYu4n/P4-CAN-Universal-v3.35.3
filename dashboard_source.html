@@ -3024,7 +3024,13 @@ if($('settingsIsaSuppressionToggle'))$('settingsIsaSuppressionToggle').onchange=
 const summonRangeControl=createSettingsController({url:'/api/summon-range-unlock/config',validate:enabledSettingsResponse,render:renderSummonRangeControl,status:message=>toggleSettingsStatus('summonRangeSaveState',message)});
 function renderSummonRangeControl(s){
   const toggle=$('summonRangeToggle');toggle.checked=s?.enabled===true;toggle.disabled=summonRangeControl.saving||summonRangeControl.uncertain||s?.supported!==true;
-  var d=$('summonRangeDesc');d.textContent=s?.supported!==true?"不支持":s?.active===true?"运行中 · 0x3DB 已覆盖 ("+(s.txOk||0)+")":s?.enabled===true?"已开启 · 0x309→0x3DB（仅限可控场地）":"已关闭";d.classList.toggle('isOn',s?.supported===true&&s?.enabled===true);d.classList.toggle('isBad',s?.supported!==true);
+  const diag=[];
+  if(Number.isInteger(s?.goalM)&&s.goalM>=0)diag.push('goal '+s.goalM+'m');
+  if(Number.isInteger(s?.stockM)&&s.stockM>=0)diag.push('stock '+s.stockM+'m');
+  if(Number.isInteger(s?.outM)&&s.outM>=0)diag.push('out '+s.outM+'m');
+  if(Number.isInteger(s?.carGapMs)&&s.carGapMs>0)diag.push('gap '+s.carGapMs+'ms');
+  const base=s?.supported!==true?"不支持":s?.active===true?"运行中 · 0x3DB 已覆盖 ("+(s.txOk||0)+")":s?.enabled===true?"已开启 · 0x309→0x3DB（仅限可控场地）":"已关闭";
+  var d=$('summonRangeDesc');d.textContent=s?.supported===true&&s?.enabled===true&&diag.length?(base+" · "+diag.join(" · ")):base;d.classList.toggle('isOn',s?.supported===true&&s?.enabled===true);d.classList.toggle('isBad',s?.supported!==true);
 }
 async function fetchSummonRangeControl(){await summonRangeControl.refresh()}
 async function updateSummonRangeControl(){

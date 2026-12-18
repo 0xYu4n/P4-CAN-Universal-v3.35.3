@@ -85,8 +85,10 @@ static uint32_t summonRangeWakeEpoch = 0u, summonRangeWakeEpochMs = 0u;
 static bool summonRangePhoneStockValid = false;
 static uint8_t summonRangePhoneStockRaw[8] = {};
 static uint32_t summonRangePhoneStockMs = 0u, summonRangePhoneStockEpoch = 0u, summonRangePhoneStockRx = 0u;
-static uint32_t summonRangeStockPrevMs = 0u, summonRangeStockPeriodMs = 0u, summonRangeBackoffUntilMs = 0u;
-static uint32_t summonRangeGoalRx = 0u;
+static uint32_t summonRangeStockPrevMs = 0u, summonRangeStockPeriodMs = 0u, summonRangeCarGapMs = 0u, summonRangeBackoffUntilMs = 0u;
+static bool summonRangeGoalValid = false;
+static uint8_t summonRangeGoalRaw[8] = {};
+static uint32_t summonRangeGoalMs = 0u, summonRangeGoalEpoch = 0u, summonRangeGoalRx = 0u;
 static bool summonRangeTxLastValid = false;
 static uint8_t summonRangeTxLastRaw[8] = {};
 static uint32_t summonRangeTxLastMs = 0u, summonRangeTxOk = 0u, summonRangeTxFail = 0u;
@@ -186,10 +188,16 @@ static inline void summonRangeObserve309(const twai_message_t &src, uint32_t epo
   portEXIT_CRITICAL(&summonRangeMux);
 }
 
-static inline void summonRangeObserve3DC(const twai_message_t &src) {
+static inline void summonRangeObserve3DC(const twai_message_t &src, uint32_t epoch, uint32_t nowMs) {
   if (!summonRangeSupported() || src.extd || src.rtr || src.identifier != SUMMON_RANGE_GOAL_POS_ID ||
-      src.data_length_code != 8u) return;
+      src.data_length_code != 8u || epoch == 0u) return;
   portENTER_CRITICAL(&summonRangeMux);
+  if (summonRangeCoordsNonZeroPure(src.data)) {
+    memcpy(summonRangeGoalRaw, src.data, 8u);
+    summonRangeGoalValid = true;
+    summonRangeGoalMs = nowMs ? nowMs : 1u;
+    summonRangeGoalEpoch = epoch;
+  }
   if (summonRangeGoalRx != UINT32_MAX) ++summonRangeGoalRx;
   portEXIT_CRITICAL(&summonRangeMux);
 }
@@ -206,6 +214,7 @@ static inline void summonRangeObserve3DBAndFollow(const twai_message_t &src, uin
     const uint32_t ts = nowMs ? nowMs : 1u;
     if (summonRangeStockPrevMs != 0u && ts > summonRangeStockPrevMs) {
       const uint32_t dt = (uint32_t)(ts - summonRangeStockPrevMs);
+      summonRangeCarGapMs = dt;
       if (dt >= SUMMON_RANGE_MIN_PERIOD_MS && dt <= SUMMON_RANGE_MAX_PERIOD_MS) {
         summonRangeStockPeriodMs = dt;
       }

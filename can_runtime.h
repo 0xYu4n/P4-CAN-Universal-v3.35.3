@@ -818,7 +818,7 @@ static void canTaskTwai(void* arg) {
           summonRangeObserve3DBAndFollow(f, countryRxEpoch, stockRxMs);
           break;
         case 0x3DC:
-          summonRangeObserve3DC(f);
+          summonRangeObserve3DC(f, countryRxEpoch, stockRxMs);
           break;
         case 0x7FF:
           countryOverrideObserve7ffCanB(f, countryRxEpoch);

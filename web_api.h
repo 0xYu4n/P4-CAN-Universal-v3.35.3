@@ -3740,30 +3740,71 @@ static void httpIsaSuppressionControlUpdate() {
 
 static String summonRangeUnlockJson() {
   const uint32_t now = (uint32_t)millis();
+  uint8_t carRaw[8] = {}, phoneRaw[8] = {}, goalRaw[8] = {}, txRaw[8] = {};
   portENTER_CRITICAL(&summonRangeMux);
   const bool enabled = summonRangeEnabled;
   const bool carValid = summonRangeCarPosValid;
   const uint32_t carAge = carValid ? (uint32_t)(now - summonRangeCarPosMs) : UINT32_MAX;
   const uint32_t carRx = summonRangeCarPosRx;
+  if (carValid) memcpy(carRaw, summonRangeCarPosRaw, 8u);
   const bool phoneValid = summonRangePhoneStockValid;
   const uint32_t phoneAge = phoneValid ? (uint32_t)(now - summonRangePhoneStockMs) : UINT32_MAX;
   const uint32_t phoneRx = summonRangePhoneStockRx;
+  if (phoneValid) memcpy(phoneRaw, summonRangePhoneStockRaw, 8u);
+  const bool goalValid = summonRangeGoalValid;
+  const uint32_t goalAge = goalValid ? (uint32_t)(now - summonRangeGoalMs) : UINT32_MAX;
   const uint32_t goalRx = summonRangeGoalRx;
+  if (goalValid) memcpy(goalRaw, summonRangeGoalRaw, 8u);
+  const uint32_t carGapMs = summonRangeCarGapMs;
+  const bool txValid = summonRangeTxLastValid;
+  if (txValid) memcpy(txRaw, summonRangeTxLastRaw, 8u);
   const uint32_t txOk = summonRangeTxOk;
   const uint32_t txFail = summonRangeTxFail;
   portEXIT_CRITICAL(&summonRangeMux);
+
+  const bool carFresh = carValid && carAge <= SUMMON_RANGE_STALE_MS;
+  const bool phoneFresh = phoneValid && phoneAge <= SUMMON_RANGE_STALE_MS;
+  const bool goalFresh = goalValid && goalAge <= SUMMON_RANGE_STALE_MS;
+
+  int32_t carLat = 0, carLon = 0, phoneLat = 0, phoneLon = 0, goalLat = 0, goalLon = 0, outLat = 0, outLon = 0;
+  int32_t goalM = -1, stockM = -1, outM = -1;
+  if (carFresh && summonRangeCoordsDecodePure(carRaw, carLat, carLon)) {
+    if (goalFresh && summonRangeCoordsDecodePure(goalRaw, goalLat, goalLon)) {
+      goalM = summonRangeDistanceMPure(carLat, carLon, goalLat, goalLon);
+    }
+    if (phoneFresh && summonRangeCoordsDecodePure(phoneRaw, phoneLat, phoneLon)) {
+      stockM = summonRangeDistanceMPure(carLat, carLon, phoneLat, phoneLon);
+    }
+    if (txValid && summonRangeCoordsDecodePure(txRaw, outLat, outLon)) {
+      outM = summonRangeDistanceMPure(carLat, carLon, outLat, outLon);
+    }
+  }
+  char carHex[17] = {}, inHex[17] = {}, outHex[17] = {};
+  summonRangeFormatHexPure(carRaw, carValid, carHex);
+  summonRangeFormatHexPure(phoneRaw, phoneValid, inHex);
+  summonRangeFormatHexPure(txRaw, txValid, outHex);
+
   String json;
   JsonWriterArduino jw(json);
   jw.boolean("enabled", enabled);
   jw.boolean("supported", summonRangeSupported());
-  jw.boolean("active", enabled && summonRangeSupported() && carValid && carAge <= SUMMON_RANGE_STALE_MS && phoneValid && phoneAge <= SUMMON_RANGE_STALE_MS);
-  jw.boolean("carPosValid", carValid && carAge <= SUMMON_RANGE_STALE_MS);
-  jw.boolean("phonePosValid", phoneValid && phoneAge <= SUMMON_RANGE_STALE_MS);
+  jw.boolean("active", enabled && summonRangeSupported() && carFresh && phoneFresh);
+  jw.boolean("carPosValid", carFresh);
+  jw.boolean("phonePosValid", phoneFresh);
+  jw.boolean("goalValid", goalFresh);
+  jw.u32("carAgeMs", carValid ? carAge : 0u);
+  jw.i32("goalM", goalM);
+  jw.i32("stockM", stockM);
+  jw.i32("outM", outM);
+  jw.u32("carGapMs", carGapMs);
   jw.u32("carPosRx", carRx);
   jw.u32("phonePosRx", phoneRx);
   jw.u32("goalRx", goalRx);
   jw.u32("txOk", txOk);
   jw.u32("txFail", txFail);
+  jw.string("carHex", carHex);
+  jw.string("inHex", inHex);
+  jw.string("outHex", outHex);
   jw.finish();
   return json;
 }
