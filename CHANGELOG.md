@@ -1,3 +1,22 @@
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-19（amen.22）
+
+- **召唤距离解锁微调**（`summon_range_unlock_pure.h`、`vehicle_logic.h`、`web_api.h`）：将车坐标 `0x309` 新鲜度阈值收紧至 5 秒（`SUMMON_RANGE_CAR_FRESH_MS = 5000u`），手机坐标 `0x3DB` 与目标点 `0x3DC` 保持 15 秒。
+- **开机抢跑与初始化顺序重构**（`feifan_eap_norestart.h`、`P4-CAN-Universal-v3.35.3.ino`）：
+  - 移植 `feifanEapNrBootPrime()`，在 CAN B 初始化完成后、RX 任务启动前抢先入队最多 10 帧缓存 `0x331`（遵守 `p4MasterKill` 与车型门控）。
+  - 取消开机 `300 ms` + `100 ms` 固定空等，优先加载必要配置并先装 CAN B，其余两路 CAN 与后台并行任务（Wi-Fi/Web `p4BootNetTask`）及功能配置延后启动。
+- **新增离车泊入**（`away_park.h`、`can_runtime.h`、`web_api.h`）：逆向并安全重构自 C5/C6 离车泊入测试版（120 s 倒计时、挂 P 挡自动清除、`0x30A/0x3A1/0x3C2` 保活、`0x293` req=12/7 指令与 4-bit counter/CRC、接入 `p4MasterKill`）；去除「实验」字样并在首页功能入口与「功能 → 辅助驾驶」双处保留入口。
+- **新增隐藏高阶辅助界面**（`fsd_hide.h`、`can_runtime.h`、`feifan_eap_norestart.h`、`web_api.h`）：仅在 P 挡停稳（raw 500..508）且非 AP/非召唤时按 250 ms 节流改写 `0x7FF` mux2 权益等级（2=EAP / 3=FSD），可选同步改写 `0x331`。
+- **新增驾驶员监控「座椅占位保持」及独立延迟启动**（`away_park.h`、`web_api.h`、`dashboard_source.html`、`P4-CAN-Universal-v3.35.3.ino`）：复用 `0x30A/0x3A1/0x3C2` 模板捕获与 10 Hz 重放，独立持久化至 NVS `dms_seat`（`hold` / `delay`），支持 0~30 秒独立延迟启动（与摄像头监控延迟互不影响）。
+- **新增车机兼容热点 IP（`100.100.1.1`）**（`p4_network.h`、`web_api.h`）：在「无线」设置页支持 `192.168.4.1` ↔ `100.100.1.1` 一键切换并持久化到 NVS（`wifiap.altIp`）。
+- **修复开机 Wi-Fi 上游抢跑与首次连接等待**（`p4_uplink.h`）：`p4UpLoop()` 等待 `p4NetworkAllowsBle()` 就绪后再切 `WIFI_AP_STA`；`p4UpLoad()` 不再置位 `p4UpPending` 以遵守 P 挡 15 秒静默期，并通过 `p4UpFirstTryDone` 确保过完静默期立刻发起首次路由器连接（不再等 5 分钟）。
+- **前端新拟态 UI 与分类重构**（`dashboard_source.html`、`index_html.h`、`dashboard_demo.html`）：
+  - 采用清透冷蓝灰白新拟态（浅色 `#E6EEF8` / 深色 `#1B2230`）与苹果原生系统字体栈（移除失效 `Geist` woff2 404）；
+  - 重排底部选项卡为 `首页 · 功能 · 系统 · 实验 · 设备`（`R79` 移入「实验」页，「服务模式」移入「系统 → 硬件与维护」，「解锁召唤距离」/「召唤状态」/「离车泊入」归入「功能 → 辅助驾驶」共 13 项，并修复 `panelSummon` 被 `labEnabled` 拦截）；
+  - 首页功能入口调整为 5 列，快捷开关去掉前雾灯并将 4 个有二级面板的开关（方向盘提醒抑制 / 自动转向灯 / TLSSC 注入 / 驾驶员监控）关联点击跳转，移除「功能」页外层重复的「非高速自动变道」快捷开关；
+  - 「灯光功能」新增「有拨杆 / 无拨杆」车型分类分段选择器（支持记忆并提示是否匹配实车检测）。
+  - 首页电池/里程行精简为 4 项居中凹槽并统一各模块外凸阴影。
+- 版本号更新为 `v3.35.3-amen.22`。
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-19（amen.21）
 
 - 合并两路冗余的 `0x331`（TLSSC 恢复）实时改写重发路径（`service_settings.h`、`feifan_eap_norestart.h`、`can_runtime.h`）：

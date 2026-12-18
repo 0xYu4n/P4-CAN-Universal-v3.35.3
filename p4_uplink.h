@@ -49,6 +49,7 @@ static uint32_t p4UpAttempts = 0;
 static uint32_t p4UpConnectedMs = 0;
 static bool p4UpWasParked = false;    // 上一轮是否驻车
 static uint32_t p4UpParkedAtMs = 0;   // 挂 P 的时刻（0 = 当前非驻车）
+static bool p4UpFirstTryDone = false; // 开机首次上游尝试是否已发起
 static bool p4UpDriverAutoRetryOff = false;
 static char p4UpLastErr[40] = "";
 
@@ -67,7 +68,9 @@ static void p4UpLoad() {
   p4UpEnabled = p.getBool(P4_UP_ON, false);
   p.end();
   p4UpHaveCfg = p4UpSsid.length() > 0;
-  if (p4UplinkWanted()) p4UpPending = true;
+  // 开机不置 p4UpPending，避免绕过 P 挡 15 秒静默期立即切 WIFI_AP_STA 扫信道导致 AP 第一时间连不上。
+  // 仅手动调用 p4UpApply() 时置 p4UpPending 立即连接。
+  p4UpPending = false;
 }
 
 static bool p4UpSave() {
@@ -129,6 +132,7 @@ static bool p4UpEnableNapt() {
 static void p4UpLoop() {
   const uint32_t now = (uint32_t)millis();
 
+  if (!p4NetworkAllowsBle()) return;
   if (!p4UplinkWanted()) {
     p4UpConnected = false;
     return;
@@ -197,7 +201,8 @@ static void p4UpLoop() {
   if (!parkedNow) return;
   // 刚挂 P 的静默期：手机这时候连 AP 不该被任何扫描打断。
   if ((uint32_t)(now - p4UpParkedAtMs) < P4_UP_PARK_SETTLE_MS) return;
-  if ((uint32_t)(now - p4UpLastTryMs) >= p4UpRetryIntervalMs()) {
+  if (!p4UpFirstTryDone || (uint32_t)(now - p4UpLastTryMs) >= p4UpRetryIntervalMs()) {
+    p4UpFirstTryDone = true;
     p4UpAttempts++;
     p4UpFailStreak++;
     p4UpLastTryMs = now;

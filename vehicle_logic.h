@@ -129,7 +129,7 @@ static bool summonRangeTrySendLocked(uint32_t nowMs, uint32_t epoch, bool period
     summonRangeWakeEpochMs = nowMs ? nowMs : 1u;
   }
   const bool carPosFresh = summonRangeCarPosValid && summonRangeCarPosEpoch == epoch &&
-      (uint32_t)(nowMs - summonRangeCarPosMs) <= SUMMON_RANGE_STALE_MS;
+      (uint32_t)(nowMs - summonRangeCarPosMs) <= SUMMON_RANGE_CAR_FRESH_MS;
   const bool wakeCacheUsable = !carPosFresh && summonRangeLastGoodCarPosValid &&
       (uint32_t)(nowMs - summonRangeWakeEpochMs) <= SUMMON_RANGE_WAKE_CACHE_MS;
   if (!carPosFresh && !wakeCacheUsable) {
