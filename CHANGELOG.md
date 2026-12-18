@@ -1,3 +1,10 @@
+# P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-19（amen.21）
+
+- 合并两路冗余的 `0x331`（TLSSC 恢复）实时改写重发路径（`service_settings.h`、`feifan_eap_norestart.h`、`can_runtime.h`）：
+  - 移除旧版 `chinaRestoreEcho` 的重复发送与调用点，统一由 `feifanEapNrHandle331` 作为唯一 `0x331` 实时回发与缓存入口（原厂已是 `0x1B` 时跳过不发），消除收到 1 帧 `0x331` 连发 2 帧的问题。
+  - 通过 `serviceSettingsRecordRestoreTx` 同步更新维护模式 `restoreTxOk` / `restoreTxFail` 计数，保持 `/api/service-mode/stats` 与 `/api/feifan/status` 统计一致。
+- 版本号更新为 `v3.35.3-amen.21`。
+
 # P4-CAN Universal v3.35.3 · AMEN 定制版 — 2026-12-18（amen.20）
 
 - 移植 `06066060606060/P4can-universal-unlock`（`Prerealease/summon_range_unlock.h`）召唤距离诊断字段到 `amen` 测试版通道（`summon_range_unlock_pure.h`、`vehicle_logic.h`、`can_runtime.h`、`web_api.h`、`dashboard_source.html`、`index_html.h`、`dashboard_demo.html`）：

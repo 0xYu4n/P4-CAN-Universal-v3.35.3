@@ -418,6 +418,7 @@ static void feifanEapNrHandle331(const twai_message_t &f, uint32_t receivedMs) {
   out.data[0] = patched0;
   const esp_err_t err = canTxTwaiTransmitWithMask(
       &out, canTxEpochSnapshot(), CAN_TX_FRESH_VH);
+  serviceSettingsRecordRestoreTx(err == ESP_OK);
   if (err == ESP_OK) {
     eapNrRestoreTxOk++;
     eapNrLastEchoOk = true;
