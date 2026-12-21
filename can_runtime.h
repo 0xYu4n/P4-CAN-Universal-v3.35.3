@@ -387,7 +387,7 @@ static void p4CanDrainExtra() {
     feifanServiceObserve(frame.can_id&0x1fffffffUL,frame.data,frame.can_dlc);
     fsdSettingsObserve(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
     fsdSettingsExtra(frame,fsdEpoch,fsdMs);
-    chinaRestoreEcho(frame.bus,frame.can_id,frame.can_dlc,frame.data,fsdEpoch,fsdMs);
+    awayParkObserveFrame(frame.bus, frame.can_id & 0x1FFFFFFFUL, frame.can_dlc, frame.data, fsdMs);
     if (p4CanOnline[p4CanBusExtra()]) p4CanExtraFresh = true;
     researchCaptureObserve(RESEARCH_CAPTURE_BUS_EXTRA, frame.can_id, frame.can_dlc, frame.data);
     driverMonitorCaptureObserve(2, frame.can_id, frame.can_dlc, frame.data);
@@ -544,8 +544,10 @@ static void canTaskNativeA(void* arg) {
       driverMonitorCaptureObserve(DRIVER_MONITOR_BUS_A, partyId, rxf.can_dlc, rxf.data);
       if (partyId == UI_CHASSIS_CONTROL_ID && rxf.can_dlc >= 8)
         uiAutoLaneChangeObserveAndInjectCanA(rxf);
-      if (partyId == 0x7FF && rxf.can_dlc == 8)
+      if (partyId == 0x7FF && rxf.can_dlc == 8) {
         countryOverrideObserve7ffCanA(rxf, countryRxEpoch);
+        fsdHideObserve7ffRaw((rxf.can_id & 0x80000000UL) != 0, (rxf.can_id & 0x40000000UL) != 0, rxf.can_dlc, rxf.data, p4CanBusA());
+      }
       if (partyId == 0x238 && rxf.can_dlc == 8)
         countryOverrideObserve238CanA(rxf, countryRxEpoch);
       if (partyId == 0x3FD && rxf.can_dlc == 8)
@@ -740,8 +742,8 @@ static void canTaskTwai(void* arg) {
       if(!f.extd && !f.rtr) driveExtraObserve(p4CanBusB(),(uint16_t)f.identifier,f.data_length_code,f.data,stockRxMs);
       if(!f.extd && !f.rtr) feifanBodyObserve(p4CanBusB(),(uint16_t)f.identifier,f.data_length_code,f.data,stockRxMs);
       if(!f.extd && !f.rtr) feifanS3Observe(P4_CHASSIS, (uint16_t)f.identifier, f.data, f.data_length_code);
-      if(!f.extd && !f.rtr) chinaRestoreEcho(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
       if(!f.extd && !f.rtr) fsdSettingsObserve(p4CanBusB(),f.identifier,f.data_length_code,f.data,countryRxEpoch,stockRxMs);
+      if(!f.extd && !f.rtr) awayParkObserveTwai(f, stockRxMs);
       // Keep the supervisor heartbeat alive even under sustained CAN B traffic.
       const uint32_t frameNow = (uint32_t)millis();
       canTaskTwaiHeartbeatMs = frameNow;
@@ -821,10 +823,11 @@ static void canTaskTwai(void* arg) {
           summonRangeObserve3DBAndFollow(f, countryRxEpoch, stockRxMs);
           break;
         case 0x3DC:
-          summonRangeObserve3DC(f);
+          summonRangeObserve3DC(f, countryRxEpoch, stockRxMs);
           break;
         case 0x7FF:
           countryOverrideObserve7ffCanB(f, countryRxEpoch);
+          fsdHideObserve7ff(f, p4CanBusB());
           break;
         // TLSSC 免重启 / TLSSC 恢复：0x331 DAS_autopilotConfig（Chassis / VH）。
         // 观察 + 缓存（NVS，供上电窗口补发）+ 车端帧的 SELF_DRIVING 读改重发。

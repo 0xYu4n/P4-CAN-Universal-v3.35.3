@@ -86,7 +86,7 @@
 #include "drive_assist_extra_pure.h" // 多挡动能回收 / 地板油切运动 / 零百与电机功率纯逻辑
 
 #ifndef FW_CUSTOM_REV
-#define FW_CUSTOM_REV "c16"
+#define FW_CUSTOM_REV "c17"
 #endif
 #define FW_VERSION "v3.35.3-" FW_CUSTOM_REV
 
@@ -104,11 +104,23 @@
 #include "lighting/lighting_runtime.h"
 #include "drive_assist_extra.h"
 #include "seat_memory.h"
+#include "away_park.h"
+#include "fsd_hide.h"
 #include "continuous_ap_runtime.h"
 #include "preheat_runtime.h"
 #include "web_api.h"
 #include "can_runtime.h"
 #include "can_usb_logger_task.h"
+
+static void p4BootNetTask(void *) {
+  wifiApBootStart();
+  BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
+  if (retWeb != pdPASS) {
+    P4CAN_SERIAL_PRINTF("Web task creation failed: %d\n", retWeb);
+    restartP4CanSafely();
+  }
+  vTaskDelete(nullptr);
+}
 
 void setup() {
   const uint32_t diagnosticBootId = esp_random();
@@ -198,6 +210,8 @@ void setup() {
     }
   }
 
+  // Respect a persisted master stop before any boot-time CAN transmission.
+  p4MasterKillLoad();
   (void)p4CanGpioLoadAtBoot();
 
   canTxBarrierMutex = xSemaphoreCreateMutex();
@@ -231,19 +245,63 @@ void setup() {
                 activeProfileCanBName(),
                 turnSignalVariantName(activeTurnSignalVariant));
 
-  // Load configs. Universal v3.x starts from a full fresh NVS on first Universal boot,
-  // so only the Universal schema/default interpretation is required here.
+  // GPIO faults are separate from profile setup so the ordinary Settings page
+  // remains available to repair wiring; never install CAN/start its tasks or BLE.
+  if (!p4CanGpioValid) {
+    Serial.printf("[P4-CAN] %s; WiFi/dashboard recovery only\n", p4CanGpioLastError);
+    if (!p4NetworkPrepare())
+      Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
+    wifiApBootStart();
+    const BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
+    if (retWeb != pdPASS) restartP4CanSafely();
+    return;
+  }
+
+  // ==== 开机提速：0x331 抢跑优先 ====
+  // 1) 仅先加载 0x331 补发必需的配置（schema / featureCfg / eapNr），其余配置延后加载
   nvsSchemaRead();
   (void)(featureConfigMigrateToSchema2() && featureConfigMigrateToSchema3());
   featureCfgLoad();
-  fsdSettingsLoad();
-  gearShiftConfigLoad();
   feifanEapNrLoad();
+
+  // 2) 优先安装 CAN B（CHASSIS），就绪后立即抢发 0x331，不等另外两路 CAN 与 Wi-Fi
+  P4CAN_SERIAL_PRINTLN("Driver-wake power detected. Starting CAN B for earliest 0x331...");
+  const bool canBReady = p4CanInstall(p4CanBusB(), canUsbPassive(), TWAI_TX_QUEUE_LEN);
+  twaiReady = canBReady && p4CanOnline[p4CanBusB()];
+  Serial.printf("[P4-CAN] CAN%u %s TWAI%u TX%d RX%d %s: %s\n", p4CanBusB() + 1,
+      p4CanRoleName(p4CanBusB()), p4CanBusB(), p4CanTxPins[p4CanBusB()], p4CanRxPins[p4CanBusB()],
+      p4CanPassive[p4CanBusB()] ? "LISTEN_ONLY" : "NORMAL", esp_err_to_name(p4CanInitError[p4CanBusB()]));
+
+  // 3) 安装其余两路 CAN，其余配置加载后再启动 Wi-Fi/Web
+  bool allCanReady = canBReady;
+  for (uint8_t bus = 0; bus < P4_CAN_COUNT; ++bus) {
+    if (bus == p4CanBusB()) continue;
+    const bool ready = p4CanInstall(bus, canUsbPassive(), 32);
+    allCanReady = ready && allCanReady;
+    Serial.printf("[P4-CAN] CAN%u %s TWAI%u TX%d RX%d %s: %s\n", bus + 1,
+        p4CanRoleName(bus), bus, p4CanTxPins[bus], p4CanRxPins[bus],
+        p4CanPassive[bus] ? "LISTEN_ONLY" : "NORMAL", esp_err_to_name(p4CanInitError[bus]));
+  }
+  nativeAReady = p4CanOnline[p4CanBusA()];
+  // YL additional BODY is optional for VEHICLE R79; keep its failure visible
+  // while allowing the required VEHICLE/PARTY pair to start normally.
+  if (!allCanReady && !(activeProfileIsYl() && nativeAReady && twaiReady))
+    restartP4CanSafely();
+  canTwaiResetErrorAlertWindow();
+  feifanEapNrBootPrime();
+  canInitTime = millis();
+  bootCaptureMarkOnce(&bootCapCanInitDoneMs);
+
+  // 4) 加载其余功能配置（不影响 0x331 抢跑）
   feifanS3Load();
+  fsdSettingsLoad();
+  fsdHideLoad();
+  gearShiftConfigLoad();
   serviceSettingsLoad();
   lightingSettingsLoad();
   driveExtraSettingsLoad();
   seatMemoryLoad();
+  seatOccHoldLoad();
   continuousApControlLoad();
   nagCfgLoad();
   summonCfgLoad();
@@ -283,45 +341,12 @@ void setup() {
                 s3xyAutoEnabled ? "true" : "false",
                 (unsigned)s3xyRegisteredCount(), (unsigned)S3XY_MAX_DEVICES);
 
-  // Board power-on is treated as the wake signal for RX.
-  // Existing per-feature validity gates still control every injection/TX path.
-  // GPIO faults are separate from profile setup so the ordinary Settings page
-  // remains available to repair wiring; never install CAN/start its tasks or BLE.
-  if (!p4CanGpioValid) {
-    Serial.printf("[P4-CAN] %s; WiFi/dashboard recovery only\n", p4CanGpioLastError);
-    if (!p4NetworkPrepare())
-      Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
-    wifiApBootStart();
-    const BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
-    if (retWeb != pdPASS) restartP4CanSafely();
-    return;
-  }
-  P4CAN_SERIAL_PRINTLN("Driver-wake power detected. Starting CAN init immediately...");
-
-  // Match the reference's physical controller order, regardless of profile.
-  bool allCanReady = true;
-  for (uint8_t bus = 0; bus < P4_CAN_COUNT; ++bus) {
-    const bool ready = p4CanInstall(bus, canUsbPassive(),
-        bus == p4CanBusB() ? TWAI_TX_QUEUE_LEN : 32);
-    allCanReady = ready && allCanReady;
-    Serial.printf("[P4-CAN] CAN%u %s TWAI%u TX%d RX%d %s: %s\n", bus + 1,
-        p4CanRoleName(bus), bus, p4CanTxPins[bus], p4CanRxPins[bus],
-        p4CanPassive[bus] ? "LISTEN_ONLY" : "NORMAL", esp_err_to_name(p4CanInitError[bus]));
-  }
-  nativeAReady = p4CanOnline[p4CanBusA()];
-  twaiReady = p4CanOnline[p4CanBusB()];
-  // YL additional BODY is optional for VEHICLE R79; keep its failure visible
-  // while allowing the required VEHICLE/PARTY pair to start normally.
-  if (!allCanReady && !(activeProfileIsYl() && nativeAReady && twaiReady))
-    restartP4CanSafely();
-  canTwaiResetErrorAlertWindow();
-  canInitTime = millis();
-  bootCaptureMarkOnce(&bootCapCanInitDoneMs);
   if (!recoveryStartCanTasks()) restartP4CanSafely();
   if(xTaskCreatePinnedToCore(gearShiftTask,"autoShift",12288,nullptr,2,nullptr,0)!=pdPASS)restartP4CanSafely();
   if(xTaskCreatePinnedToCore(feifanEapNrTask,"eapNr",4096,nullptr,3,nullptr,0)!=pdPASS)restartP4CanSafely();
   if(xTaskCreatePinnedToCore(lightingTask,"lighting",6144,nullptr,1,nullptr,0)!=pdPASS)restartP4CanSafely();
   if(xTaskCreatePinnedToCore(seatMemoryTask,"seatMem",4096,nullptr,1,nullptr,0)!=pdPASS)restartP4CanSafely();
+  if(xTaskCreatePinnedToCore(awayParkTask,"awayPark",4096,nullptr,1,nullptr,0)!=pdPASS)restartP4CanSafely();
   bootCaptureMarkOnce(&bootCapCanTasksStartedMs);
 
   BaseType_t retSup = xTaskCreatePinnedToCore(canSupervisorTask, "canSup", 6144, nullptr, 3, &canSupervisorHandle, 0);
@@ -332,14 +357,20 @@ void setup() {
 
   P4CAN_SERIAL_PRINTF("[BOOT] CAN RX tasks started at %lu ms\n", (unsigned long)(millis() - bootTime));
 
-  // Start Wi-Fi/web after the CAN receive path and 0x331 pre-warm task are live.
   if (!p4NetworkPrepare())
     Serial.println("[P4-CAN WiFi] HOSTED_PINS_FAILED: WiFi/BLE initialization blocked");
-  wifiApBootStart();
-  BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
-  if (retWeb != pdPASS) {
-    P4CAN_SERIAL_PRINTF("Web task creation failed: %d\n", retWeb);
-    restartP4CanSafely();
+  // Wi-Fi 慢路径（SDIO 握手 + C6/C5 启动）放到后台任务，避免在功能配置加载前开放写入
+  {
+    BaseType_t retNet = xTaskCreatePinnedToCore(p4BootNetTask, "netBoot", 8192, nullptr, 1, nullptr, 0);
+    if (retNet != pdPASS) {
+      P4CAN_SERIAL_PRINTLN("[BOOT] netBoot task creation failed; WiFi/web will start inline");
+      wifiApBootStart();
+      BaseType_t retWeb = xTaskCreatePinnedToCore(webTask, "web", 8192, nullptr, 1, &webTaskHandle, 0);
+      if (retWeb != pdPASS) {
+        P4CAN_SERIAL_PRINTF("Web task creation failed: %d\n", retWeb);
+        restartP4CanSafely();
+      }
+    }
   }
 
   // S3XY BLE task runs independently on core 0. If Bluetooth Master is OFF it

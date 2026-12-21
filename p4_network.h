@@ -14,9 +14,20 @@ enum P4NetworkPhase : uint8_t {
 static bool p4NetworkPinsReady = false;
 static bool p4NetworkWifiStarted = false;
 static bool p4NetworkApStarted = false;
+static bool p4NetworkUseAltIp = false;
 static P4NetworkPhase p4NetworkPhase = P4_NET_NOT_STARTED;
 static uint32_t p4NetworkHostVersion[3] = {};
 static uint32_t p4NetworkSlaveVersion[3] = {};
+
+static inline uint32_t p4NetworkApIpHostOrder() {
+  return p4NetworkUseAltIp ? 0x64640101u : 0xC0A80401u; // 100.100.1.1 / 192.168.4.1
+}
+static inline const char *p4NetworkApIpStr() {
+  return p4NetworkUseAltIp ? "100.100.1.1" : "192.168.4.1";
+}
+static inline IPAddress p4NetworkApIp() {
+  return p4NetworkUseAltIp ? IPAddress(100,100,1,1) : IPAddress(192,168,4,1);
+}
 
 static const char *p4NetworkPhaseName() {
   switch (p4NetworkPhase) {
@@ -56,7 +67,7 @@ static void p4NetworkSetApInternetRoute(bool provideRoute, uint32_t dnsIpv4 = 0)
   if (!ap) return;
   esp_netif_ip_info_t info = {};
   if (esp_netif_get_ip_info(ap, &info) != ESP_OK || info.ip.addr == 0) {
-    info.ip.addr = htonl(0xC0A80401u);      // 192.168.4.1
+    info.ip.addr = htonl(p4NetworkApIpHostOrder());
     info.netmask.addr = htonl(0xFFFFFF00u); // 255.255.255.0
   }
   info.gw.addr = provideRoute ? info.ip.addr : 0u;
@@ -90,7 +101,8 @@ static void p4NetworkSetApInternetRoute(bool provideRoute, uint32_t dnsIpv4 = 0)
 
 static bool p4NetworkStartAp(const char *ssid, const char *password) {
   if (!p4NetworkBeginWifi()) return false;
-  if (!WiFi.softAPConfig(IPAddress(192,168,4,1), IPAddress(192,168,4,1), IPAddress(255,255,255,0))) {
+  const IPAddress ip = p4NetworkApIp();
+  if (!WiFi.softAPConfig(ip, ip, IPAddress(255,255,255,0))) {
     p4NetworkPhase = P4_NET_ADDRESS_FAILED;
     return false;
   }

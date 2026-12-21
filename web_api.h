@@ -2309,9 +2309,26 @@ static bool p4UpVehicleParked() { return gateParked; }
 
 // Called from setup before the web/BLE/USB writer tasks are launched. These
 // boot messages therefore cannot interleave with the USB CAN capture protocol.
+static void p4NetworkLoadAltIp() {
+  Preferences p;
+  if (p.begin("wifiap", true)) {
+    p4NetworkUseAltIp = p.getBool("altIp", false);
+    p.end();
+  }
+}
+
+static bool p4NetworkSaveAltIp(bool alt) {
+  Preferences p;
+  if (!p.begin("wifiap", false)) return false;
+  const bool ok = (p.putBool("altIp", alt) == sizeof(bool));
+  p.end();
+  if (ok) p4NetworkUseAltIp = alt;
+  return ok;
+}
+
 static void wifiApBootStart() {
   p4UpLoad();
-  p4MasterKillLoad();
+  p4NetworkLoadAltIp();
   if (p4MasterKill) Serial.println("[P4-CAN] MASTER KILL is ON (NVS): all injected CAN frames will be blocked");
   Serial.println("[P4-CAN WiFi] Starting ESP-Hosted C6...");
   bool ready = p4NetworkBeginWifi();
@@ -2325,7 +2342,7 @@ static void wifiApBootStart() {
     ready = wifiApActivate(ssid, password, true);
   }
   if (ready)
-    Serial.printf("[P4-CAN WiFi] AP %s / http://192.168.4.1\n", wifiApActiveSsid.c_str());
+    Serial.printf("[P4-CAN WiFi] AP %s / http://%s\n", wifiApActiveSsid.c_str(), p4NetworkApIpStr());
   else
     Serial.printf("[P4-CAN WiFi] %s; web task will retry, BLE waits for AP\n", p4NetworkPhaseName());
 }
@@ -2345,6 +2362,8 @@ static String wifiApStatusJson() {
   jw.string("ssid", wifiApJsonEscape(ssid));
   jw.boolean("passwordIsDefault", password == "12345678");
   jw.string("ip", WiFi.softAPIP().toString());
+  jw.boolean("altIp", p4NetworkUseAltIp);
+  jw.string("configuredIp", p4NetworkApIpStr());
   jw.string("networkState", p4NetworkPhaseName());
   jw.boolean("hostedWifiStarted", p4NetworkWifiStarted);
   jw.boolean("bleStartupAllowed", p4NetworkAllowsBle());
@@ -2355,6 +2374,61 @@ static String wifiApStatusJson() {
 static void httpWifiStatus() {
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", wifiApStatusJson());
+}
+
+static bool httpBoolArg(const char *name, bool &out);
+
+static void httpWifiIpMode() {
+  bool alt = false;
+  if (server.args() != 1 || !httpBoolArg("alt", alt)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid alt\"}");
+    return;
+  }
+  const bool changed = (alt != p4NetworkUseAltIp);
+  if (!p4NetworkSaveAltIp(alt)) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"NVS write failed\"}");
+    return;
+  }
+  String resp = String("{\"ok\":true,\"reconnecting\":") + (changed ? "true" : "false") +
+                ",\"altIp\":" + (alt ? "true" : "false") +
+                ",\"ip\":\"" + p4NetworkApIpStr() + "\"}";
+  server.sendHeader("Connection", "close");
+  server.send(200, "application/json", resp);
+  if (!changed) return;
+  delay(450);
+  String ssid = wifiApActiveSsid, password = wifiApActivePassword;
+  if (!ssid.length() || !password.length()) wifiApLoadConfig(ssid, password);
+  (void)wifiApActivate(ssid, password, true);
+}
+
+static void httpFsdHideStats() {
+  server.send(200, "application/json", fsdHideJson());
+}
+
+static void httpFsdHideUpdate() {
+  bool en = fsdHideEnabled, rw = fsdHideRewrite;
+  uint8_t gr = fsdHideGrade;
+  if (server.hasArg("enabled") && !httpBoolArg("enabled", en)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad-enabled\"}");
+    return;
+  }
+  if (server.hasArg("rewriteGrade") && !httpBoolArg("rewriteGrade", rw)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad-rewriteGrade\"}");
+    return;
+  }
+  if (server.hasArg("grade")) {
+    const int gv = server.arg("grade").toInt();
+    if (gv != 2 && gv != 3) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad-grade\"}");
+      return;
+    }
+    gr = (uint8_t)gv;
+  }
+  if (!fsdHideCommit(en, rw, gr)) {
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"save-failed\"}");
+    return;
+  }
+  server.send(200, "application/json", fsdHideJson());
 }
 
 static void httpWifiApply() {
@@ -3666,8 +3740,25 @@ static bool httpU8RangeArg(const char *name, uint8_t minVal, uint8_t maxVal, uin
 }
 
 static String driverMonitoringControlJson() {
-  const uint32_t remainingMs = driverMonitoringDelayRemainingMsSnapshot((uint32_t)millis());
+  const uint32_t nowMs = (uint32_t)millis();
+  const uint32_t remainingMs = driverMonitoringDelayRemainingMsSnapshot(nowMs);
   const uint8_t remainingSec = remainingMs > 0u ? (uint8_t)((remainingMs + 999u) / 1000u) : 0u;
+  bool seatWaitAp = false;
+  const uint32_t seatRemMs = seatOccHoldDelayRemainingMs(nowMs, seatWaitAp);
+  const uint8_t seatRemSec = seatRemMs > 0u ? (uint8_t)((seatRemMs + 999u) / 1000u) : 0u;
+  bool seatHoldEn = false, seatHoldAct = false, s30a = false, s3a1 = false, s3c2 = false;
+  uint8_t seatDelay = 0u;
+  uint32_t seatTxOk = 0u, seatTxFail = 0u;
+  portENTER_CRITICAL(&awayParkMux);
+  seatHoldEn = seatOccHoldEnabled;
+  seatHoldAct = seatOccHoldActive;
+  seatDelay = seatOccHoldDelaySec;
+  s30a = awayPark30aValid;
+  s3a1 = awayPark3a1Valid;
+  s3c2 = awayPark3c2Valid;
+  seatTxOk = seatOccHoldTxOk;
+  seatTxFail = seatOccHoldTxFail;
+  portEXIT_CRITICAL(&awayParkMux);
   String json;
   JsonWriterArduino jw(json);
   jw.boolean("enabled", driverMonitoringControlSnapshot());
@@ -3676,6 +3767,18 @@ static String driverMonitoringControlJson() {
   jw.u32("delaySec", driverMonitoringDelaySnapshot());
   jw.boolean("delayPending", remainingMs > 0u);
   jw.u32("remainingSec", remainingSec);
+  jw.boolean("seatHoldSupported", awayParkSupported());
+  jw.boolean("seatHoldEnabled", seatHoldEn);
+  jw.boolean("seatHoldActive", seatHoldAct);
+  jw.u32("seatHoldDelaySec", seatDelay);
+  jw.boolean("seatHoldWaitingAp", seatWaitAp);
+  jw.boolean("seatHoldDelayPending", !seatWaitAp && seatRemMs > 0u);
+  jw.u32("seatHoldRemainingSec", seatRemSec);
+  jw.boolean("seatHold30aReady", s30a);
+  jw.boolean("seatHold3a1Ready", s3a1);
+  jw.boolean("seatHold3c2Ready", s3c2);
+  jw.u32("seatHoldTxOk", seatTxOk);
+  jw.u32("seatHoldTxFail", seatTxFail);
   jw.finish();
   return json;
 }
@@ -3687,7 +3790,10 @@ static void httpDriverMonitoringControlConfig() {
 static void httpDriverMonitoringControlUpdate() {
   const bool hasEnabled = server.hasArg("enabled");
   const bool hasDelay = server.hasArg("delaySec");
-  const int expectedArgs = (hasEnabled ? 1 : 0) + (hasDelay ? 1 : 0);
+  const bool hasSeatHold = server.hasArg("seatHold");
+  const bool hasSeatHoldDelay = server.hasArg("seatHoldDelaySec");
+  const int expectedArgs = (hasEnabled ? 1 : 0) + (hasDelay ? 1 : 0) +
+                           (hasSeatHold ? 1 : 0) + (hasSeatHoldDelay ? 1 : 0);
   if (expectedArgs == 0 || server.args() != expectedArgs) {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid arguments\"}");
     return;
@@ -3702,8 +3808,22 @@ static void httpDriverMonitoringControlUpdate() {
     server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid delaySec\"}");
     return;
   }
+  bool seatHold = false;
+  if (hasSeatHold && !httpBoolArg("seatHold", seatHold)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid seatHold\"}");
+    return;
+  }
+  uint8_t seatHoldDelaySec = 0u;
+  if (hasSeatHoldDelay && !httpU8RangeArg("seatHoldDelaySec", 0u, DRIVER_MONITORING_DELAY_MAX_SEC_PURE, seatHoldDelaySec)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid seatHoldDelaySec\"}");
+    return;
+  }
   if (hasEnabled && enabled && !activeProfileDmsNagSupported()) {
     server.send(409, "application/json", "{\"ok\":false,\"error\":\"driver monitoring control unavailable for current profile\"}");
+    return;
+  }
+  if (hasSeatHold && seatHold && !awayParkSupported()) {
+    server.send(409, "application/json", "{\"ok\":false,\"error\":\"seat occupancy hold unavailable\"}");
     return;
   }
   if (hasDelay && !driverMonitoringDelayApply(delaySec)) {
@@ -3711,6 +3831,14 @@ static void httpDriverMonitoringControlUpdate() {
     return;
   }
   if (hasEnabled && !driverMonitoringControlApply(enabled)) {
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"save failed\"}");
+    return;
+  }
+  if (hasSeatHoldDelay && !seatOccHoldSetDelay(seatHoldDelaySec)) {
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"save failed\"}");
+    return;
+  }
+  if (hasSeatHold && !seatOccHoldSetEnabled(seatHold)) {
     server.send(503, "application/json", "{\"ok\":false,\"error\":\"save failed\"}");
     return;
   }
@@ -3761,30 +3889,71 @@ static void httpIsaSuppressionControlUpdate() {
 
 static String summonRangeUnlockJson() {
   const uint32_t now = (uint32_t)millis();
+  uint8_t carRaw[8] = {}, phoneRaw[8] = {}, goalRaw[8] = {}, txRaw[8] = {};
   portENTER_CRITICAL(&summonRangeMux);
   const bool enabled = summonRangeEnabled;
   const bool carValid = summonRangeCarPosValid;
   const uint32_t carAge = carValid ? (uint32_t)(now - summonRangeCarPosMs) : UINT32_MAX;
   const uint32_t carRx = summonRangeCarPosRx;
+  if (carValid) memcpy(carRaw, summonRangeCarPosRaw, 8u);
   const bool phoneValid = summonRangePhoneStockValid;
   const uint32_t phoneAge = phoneValid ? (uint32_t)(now - summonRangePhoneStockMs) : UINT32_MAX;
   const uint32_t phoneRx = summonRangePhoneStockRx;
+  if (phoneValid) memcpy(phoneRaw, summonRangePhoneStockRaw, 8u);
+  const bool goalValid = summonRangeGoalValid;
+  const uint32_t goalAge = goalValid ? (uint32_t)(now - summonRangeGoalMs) : UINT32_MAX;
   const uint32_t goalRx = summonRangeGoalRx;
+  if (goalValid) memcpy(goalRaw, summonRangeGoalRaw, 8u);
+  const uint32_t carGapMs = summonRangeCarGapMs;
+  const bool txValid = summonRangeTxLastValid;
+  if (txValid) memcpy(txRaw, summonRangeTxLastRaw, 8u);
   const uint32_t txOk = summonRangeTxOk;
   const uint32_t txFail = summonRangeTxFail;
   portEXIT_CRITICAL(&summonRangeMux);
+
+  const bool carFresh = carValid && carAge <= SUMMON_RANGE_CAR_FRESH_MS;
+  const bool phoneFresh = phoneValid && phoneAge <= SUMMON_RANGE_STALE_MS;
+  const bool goalFresh = goalValid && goalAge <= SUMMON_RANGE_STALE_MS;
+
+  int32_t carLat = 0, carLon = 0, phoneLat = 0, phoneLon = 0, goalLat = 0, goalLon = 0, outLat = 0, outLon = 0;
+  int32_t goalM = -1, stockM = -1, outM = -1;
+  if (carFresh && summonRangeCoordsDecodePure(carRaw, carLat, carLon)) {
+    if (goalFresh && summonRangeCoordsDecodePure(goalRaw, goalLat, goalLon)) {
+      goalM = summonRangeDistanceMPure(carLat, carLon, goalLat, goalLon);
+    }
+    if (phoneFresh && summonRangeCoordsDecodePure(phoneRaw, phoneLat, phoneLon)) {
+      stockM = summonRangeDistanceMPure(carLat, carLon, phoneLat, phoneLon);
+    }
+    if (txValid && summonRangeCoordsDecodePure(txRaw, outLat, outLon)) {
+      outM = summonRangeDistanceMPure(carLat, carLon, outLat, outLon);
+    }
+  }
+  char carHex[17] = {}, inHex[17] = {}, outHex[17] = {};
+  summonRangeFormatHexPure(carRaw, carValid, carHex);
+  summonRangeFormatHexPure(phoneRaw, phoneValid, inHex);
+  summonRangeFormatHexPure(txRaw, txValid, outHex);
+
   String json;
   JsonWriterArduino jw(json);
   jw.boolean("enabled", enabled);
   jw.boolean("supported", summonRangeSupported());
-  jw.boolean("active", enabled && summonRangeSupported() && carValid && carAge <= SUMMON_RANGE_STALE_MS && phoneValid && phoneAge <= SUMMON_RANGE_STALE_MS);
-  jw.boolean("carPosValid", carValid && carAge <= SUMMON_RANGE_STALE_MS);
-  jw.boolean("phonePosValid", phoneValid && phoneAge <= SUMMON_RANGE_STALE_MS);
+  jw.boolean("active", enabled && summonRangeSupported() && carFresh && phoneFresh);
+  jw.boolean("carPosValid", carFresh);
+  jw.boolean("phonePosValid", phoneFresh);
+  jw.boolean("goalValid", goalFresh);
+  jw.u32("carAgeMs", carValid ? carAge : 0u);
+  jw.i32("goalM", goalM);
+  jw.i32("stockM", stockM);
+  jw.i32("outM", outM);
+  jw.u32("carGapMs", carGapMs);
   jw.u32("carPosRx", carRx);
   jw.u32("phonePosRx", phoneRx);
   jw.u32("goalRx", goalRx);
   jw.u32("txOk", txOk);
   jw.u32("txFail", txFail);
+  jw.string("carHex", carHex);
+  jw.string("inHex", inHex);
+  jw.string("outHex", outHex);
   jw.finish();
   return json;
 }
@@ -3808,6 +3977,51 @@ static void httpSummonRangeUnlockUpdate() {
     return;
   }
   server.send(200, "application/json", summonRangeUnlockJson());
+}
+
+static void httpAwayParkStats() {
+  server.send(200, "application/json", awayParkStatsJson());
+}
+
+static void httpAwayParkConfig() {
+  bool enabled = false;
+  if (server.args() != 1 || !httpBoolArg("enabled", enabled)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"invalid enabled\"}");
+    return;
+  }
+  if (enabled && (!awayParkSupported() || p4MasterKill)) {
+    server.send(409, "application/json", "{\"ok\":false,\"error\":\"away-park unavailable\"}");
+    return;
+  }
+  if (!awayParkSetEnabled(enabled)) {
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"away-park apply failed\"}");
+    return;
+  }
+  server.send(200, "application/json", awayParkStatsJson());
+}
+
+static void httpAwayParkBegin() {
+  const char *errText = "failed";
+  if (!awayParkBegin(errText)) {
+    String msg = "{\"ok\":false,\"error\":\"";
+    msg += errText;
+    msg += "\"}";
+    server.send(409, "application/json", msg);
+    return;
+  }
+  server.send(200, "application/json", awayParkStatsJson());
+}
+
+static void httpAwayParkAbort() {
+  const char *errText = "failed";
+  if (!awayParkAbort(errText)) {
+    String msg = "{\"ok\":false,\"error\":\"";
+    msg += errText;
+    msg += "\"}";
+    server.send(409, "application/json", msg);
+    return;
+  }
+  server.send(200, "application/json", awayParkStatsJson());
 }
 
 static String continuousApControlJson(){
@@ -7432,6 +7646,7 @@ static void webTask(void *arg) {
   server.on("/api/system/can-gpio/scan", HTTP_GET, httpCanGpioScan);
   server.on("/api/system/can-gpio/scan", HTTP_POST, httpCanGpioScan);
   server.on("/api/wifi/status", HTTP_GET, httpWifiStatus);
+  server.on("/api/wifi/ip-mode", HTTP_POST, httpWifiIpMode);
   server.on("/api/wifi/apply", HTTP_POST, httpWifiApply);
   server.on("/api/wifi/uplink", HTTP_GET, httpWifiUplink);
   server.on("/api/wifi/uplink", HTTP_POST, httpWifiUplink);
@@ -7455,6 +7670,8 @@ static void webTask(void *arg) {
     server.on("/api/smartshift/update",HTTP_POST,httpGearShiftConfig);
     server.on("/api/fsd/stats", HTTP_GET, httpFsdSettingsStats);
     server.on("/api/fsd/update", HTTP_POST, httpFsdSettingsUpdate);
+    server.on("/api/fsd-hide/stats", HTTP_GET, httpFsdHideStats);
+    server.on("/api/fsd-hide/update", HTTP_POST, httpFsdHideUpdate);
     server.on("/api/snapshot", HTTP_GET, httpSnapshot);
     if (activeProfileNagSupported()) {
       server.on("/api/nag/config", HTTP_GET, httpNagConfig);
@@ -7478,6 +7695,10 @@ static void webTask(void *arg) {
               httpSummonRangeUnlockConfig);
     server.on("/api/summon-range-unlock/config", HTTP_POST,
               httpSummonRangeUnlockUpdate);
+    server.on("/api/away-park/stats", HTTP_GET, httpAwayParkStats);
+    server.on("/api/away-park/config", HTTP_POST, httpAwayParkConfig);
+    server.on("/api/away-park/begin", HTTP_POST, httpAwayParkBegin);
+    server.on("/api/away-park/abort", HTTP_POST, httpAwayParkAbort);
     server.on("/api/summon/stats", HTTP_GET, httpSummonStats);
     server.on("/api/summon/tlssc-enable", HTTP_POST, httpSummonTlsscEnable);
     server.on("/api/summon/tlssc-disable", HTTP_POST, httpSummonTlsscDisable);

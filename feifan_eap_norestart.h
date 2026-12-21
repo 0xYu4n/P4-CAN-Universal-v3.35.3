@@ -108,6 +108,7 @@
 // 0x331 可能已经是几百毫秒前的旧状态；用它拼出来的 SELF_DRIVING 回发出去，
 // 等于把过期配置塞回总线。超过这个时效就整帧丢掉，不缓存、不改写、不重开租约。
 #define FEIFAN_EAP_NR_FRAME_MAX_AGE_MS     100u
+#define FEIFAN_EAP_NR_BOOT_FRAMES           10u  // 开机 CAN 任务启动前最优先抢发帧数
 
 // ── 疑似车机重启事件日志（v3.35.3-amen.3）──────────────────────
 // 判别「黑屏是补帧没赶上，还是车机自己在应用配置」的关键证据：
@@ -158,6 +159,9 @@ static volatile bool eapNrLeaseEnabled = true;    // 租约模式开关（NVS �
 static volatile uint32_t eapNrLeaseRenew = 0;     // 真帧触发的免费续租次数（不占续窗预算）
 static volatile uint32_t eapNrCycleFrames = 0;    // 本唤醒周期累计补发帧数（600 帧总闸）
 static volatile uint32_t eapNrEchoStale = 0;      // 因收帧超时（>100ms）丢弃的次数
+static volatile uint32_t eapNrBootOk = 0;         // 开机抢发成功帧数
+static volatile uint32_t eapNrBootFail = 0;       // 开机抢发失败帧数
+static volatile bool eapNrBootPrimeDone = false;
 static TaskHandle_t eapNrTaskHandle = nullptr;
 static portMUX_TYPE eapNrStateMux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -347,6 +351,58 @@ static bool feifanEapNrSetLease(bool on, const char *&note) {
   return true;
 }
 
+// ── 开机最优先抢发（CAN B 初始化后、RX 任务启动前）──────────────
+// 参考 P4CAN-PureEdition eapNrBootPrime()：此时尚未收到任何 RX 帧，
+// 普通 TX 屏障尚未打开；在严格遵守总开关、车型与管理员暂停闸门下，
+// 通过 p4CanSendB 抢先将缓存的 0x331 连续入队，抢占车机启动读配置瞬间。
+static void feifanEapNrBootPrime() {
+  if (eapNrBootPrimeDone) return;
+  eapNrBootPrimeDone = true;
+  if (!eapNrEnabled || !eapNrFrameValid) return;
+  if (!bannedCar || !tlsscRestoreEnabled) return;
+  if (activeProfileIsYl() || !activeCanBIsChassis()) return;
+  if (!twaiReady || canTxAdministrativeHold || canUsbPassive() || p4MasterKill) return;
+
+  uint8_t frameLen = 0;
+  uint8_t frameData[8] = {};
+  portENTER_CRITICAL(&eapNrStateMux);
+  frameLen = (eapNrFrameLen >= 1u && eapNrFrameLen <= 8u) ? eapNrFrameLen : 0u;
+  if (frameLen > 0u) memcpy(frameData, eapNrFrame, frameLen);
+  portEXIT_CRITICAL(&eapNrStateMux);
+  if (frameLen == 0u) return;
+
+  twai_message_t out = {};
+  out.identifier = 0x331u;
+  out.extd = 0;
+  out.rtr = 0;
+  out.data_length_code = frameLen;
+  memcpy(out.data, frameData, frameLen);
+
+  uint8_t sent = 0;
+  for (uint8_t i = 0; i < FEIFAN_EAP_NR_BOOT_FRAMES; i++) {
+    const esp_err_t err = p4CanSendB(&out, 0);
+    eapNrLastErr = (int16_t)err;
+    if (err == ESP_OK) {
+      eapNrBootOk++;
+      sent++;
+    } else {
+      eapNrBootFail++;
+      break;
+    }
+  }
+  if (sent > 0) {
+    const uint32_t now = (uint32_t)millis();
+    const uint32_t ts = now ? now : 1u;
+    portENTER_CRITICAL(&eapNrStateMux);
+    if (eapNrArmedMs == 0u) eapNrArmedMs = ts;
+    if (eapNrCycleStartMs == 0u) eapNrCycleStartMs = ts;
+    eapNrLastReplayMs = ts;
+    eapNrBurst += sent;
+    eapNrCycleFrames += sent;
+    portEXIT_CRITICAL(&eapNrStateMux);
+  }
+}
+
 // ── 疑似车机重启事件入环（amen.3）────────────────────────────
 static void feifanEapNrPushReboot(uint32_t now, uint32_t gapMs) {
   EapNrRebootRec &r = eapNrRbtLog[eapNrRbtHead % FEIFAN_EAP_NR_RBT_CAP];
@@ -429,6 +485,7 @@ static volatile uint32_t eapNrRestoreTxOk = 0;
 static volatile uint32_t eapNrRestoreTxFail = 0;
 static volatile uint32_t eapNrRestoreSkip = 0;   // 准入未开 / 车端已是目标值
 
+static uint8_t fsdHideGradeFor331();
 static void feifanEapNrHandle331(const twai_message_t &f, uint32_t receivedMs) {
   // 收帧时效闸（借自上游 v3.30.4 的 100ms 规则）：超过 100ms 说明这帧在 RX
   // 队列里躺过了，它的 DAS 状态可能已经变了。这种帧既不能拿去改写回发，
@@ -446,7 +503,7 @@ static void feifanEapNrHandle331(const twai_message_t &f, uint32_t receivedMs) {
   // 与上游一致：只对 Standard 3/Y 生效，Model Y L 的 0x331 字段语义未核实。
   if (activeProfileIsYl()) return;
 
-  const uint8_t patched0 = (uint8_t)((f.data[0] & 0xC0U) | 0x1BU);
+  const uint8_t patched0 = (uint8_t)((f.data[0] & 0xC0U) | fsdHideGradeFor331());
   if (patched0 == f.data[0]) { eapNrLastEchoOk = true; return; }  // 车端本来就是 SELF_DRIVING
 
   // 只要求 CAN_TX_FRESH_VH，不等 CAN3/PARTY。
@@ -459,6 +516,7 @@ static void feifanEapNrHandle331(const twai_message_t &f, uint32_t receivedMs) {
   out.data[0] = patched0;
   const esp_err_t err = canTxTwaiTransmitWithMask(
       &out, canTxEpochSnapshot(), CAN_TX_FRESH_VH);
+  serviceSettingsRecordRestoreTx(err == ESP_OK);
   if (err == ESP_OK) {
     eapNrRestoreTxOk++;
     eapNrLastEchoOk = true;
