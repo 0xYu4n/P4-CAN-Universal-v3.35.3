@@ -3,6 +3,10 @@
 #include <vector>
 #include "driver/twai.h"
 #define CONFIG_IDF_TARGET_ESP32P4 1
+using portMUX_TYPE = bool;
+constexpr bool portMUX_INITIALIZER_UNLOCKED = false;
+void portENTER_CRITICAL(bool *lock){assert(!*lock);*lock=true;}
+void portEXIT_CRITICAL(bool *lock){assert(*lock);*lock=false;}
 constexpr int INPUT=0;
 static uint32_t fakeTime=100;
 static uint8_t profile=0;
@@ -35,7 +39,7 @@ static unsigned diagStatusCalls=0,diagRxCalls=0,diagTxCalls=0,diagEpochCalls=0;
 static uint8_t diagBus=255; static bool diagDriverCalled=false; static esp_err_t diagResult=ESP_FAIL;
 #define P4_CAN_DIAG_STATUS(bus, st, alerts) do { ++diagStatusCalls; diagBus=(bus); } while(0)
 #define P4_CAN_DIAG_RX(bus) do { ++diagRxCalls; diagBus=(bus); } while(0)
-#define P4_CAN_DIAG_TX(bus, frame, result, called, source) do { ++diagTxCalls; diagBus=(bus); diagResult=(result); diagDriverCalled=(called); } while(0)
+#define P4_CAN_DIAG_TX(bus, frame, result, called, source) do { (void)(source); ++diagTxCalls; diagBus=(bus); diagResult=(result); diagDriverCalled=(called); } while(0)
 #define P4_CAN_DIAG_EPOCH(bus) do { ++diagEpochCalls; diagBus=(bus); } while(0)
 static bool rxCaptureConfigured[3]={},rxCaptureEnabled[3]={};
 #define P4_CAN_DIAG_RX_CONFIG(bus, enabled) do { rxCaptureConfigured[bus]=true;rxCaptureEnabled[bus]=(enabled); } while(0)

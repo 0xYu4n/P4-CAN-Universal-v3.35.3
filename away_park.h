@@ -189,10 +189,16 @@ static inline void awayParkObserveFrame(uint8_t bus, uint32_t id, uint8_t dlc, c
       portEXIT_CRITICAL(&awayParkMux);
     }
   } else if (id == AWAY_PARK_ID_3C2) {
+    // Seat/parking keepalives must never replay a captured horn or beam press.
+    bool mux0=false,mux1=false;
+    const bool horn=lightingVcleftHornPressedPure(data,dlc,mux0);
+    const bool beam=lightingVcleftHighBeamBtnPure(data,dlc,mux1);
     portENTER_CRITICAL(&awayParkMux);
-    awayPark3c2Valid = true;
-    awayPark3c2Bus = bus;
-    memcpy(awayPark3c2Raw, data, 8u);
+    awayPark3c2Valid = !horn && !beam;
+    if (awayPark3c2Valid) {
+      awayPark3c2Bus = bus;
+      memcpy(awayPark3c2Raw, data, 8u);
+    }
     portEXIT_CRITICAL(&awayParkMux);
   }
 }

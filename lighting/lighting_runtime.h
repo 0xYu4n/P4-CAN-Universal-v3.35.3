@@ -43,13 +43,15 @@ struct LightingRuntime {
   uint32_t rearFogLampMs=0, lastRearFogEdgeMs=0, lastRearFogAttempt=0;
   uint32_t rearFogRevHoldUntilMs=0, rearFogLastUiZeroMs=0;
   bool rearFogWeAsserted=false, rearFogLevelHold=false, rearFogUiZeroPending=false;
-  uint8_t rearFogHoldOffLeft=0, rearFogTurnOffTries=0;
+  uint8_t rearFogTurnOffTries=0;
   // Follow-frame single-shot: set when a fresh, non-echo stock 0x273 arrives from
   // BODY. The main tick consumes it once and mirrors the frame with one bit
   // changed, instead of re-sending a stale template on a free-running timer.
   bool rearFogFollowPending=false;
   uint32_t rearFogFollowMs=0;
   LightingExtGesturePure ext={};
+  bool beamButtonDown=false;  // independent of the optional gesture recognizer
+  bool apGestureGuard=false;
   LightingCorneringPure cornering={};
   bool extBody3e9Sent=false, extStalk249Sent=false, vcleft3c2Sent=false, lastExtPullSent=false, lastBodyStrobePullSent=false, lastVcleftPullSent=false;
   bool vcleftMux0Sent=false, lastVcleftMux0Level=false, vcleftMux0EchoPending=false;
@@ -136,9 +138,14 @@ static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCou
   }
   if(saved){
     portENTER_CRITICAL(&lightingSettingsMux);
-    if(!stalklessGesture&&doubleFlashCount==0u){lightingExtGestureResetPure(lightingState.ext);lightingState.ext.releaseNeeded=true;}
+    if(!stalklessGesture&&doubleFlashCount==0u){
+      const bool release=lightingState.extStalk249Sent||lightingState.ext.releaseNeeded;
+      lightingExtGestureResetPure(lightingState.ext);
+      lightingState.ext.releaseNeeded=release;
+    }
     if(!corneringFog&&lightingCorneringFog&&!frontFogManual){lightingCorneringResetPure(lightingState.cornering);}
     if(!hornPulse&&lightingHornPulse){
+      lightingState.hornPulseTestUntilMs=0u;
       if(lightingState.hornPulse.active||lightingState.vcleftMux0Sent)lightingState.hornPulse.releaseNeeded=true;
       lightingState.hornPulse.active=false;lightingState.hornPulse.level=false;lightingState.hornPulse.pressStartMs=0u;
     }
@@ -338,6 +345,20 @@ static bool lightingSetEapMode(uint8_t mode,bool ackHazard=true){
   }
   return true;
 }
+// AP uses the stock switch for steady beam control. Do not carry a partial
+// double/triple press or a latched strobe across an AP transition.
+static void lightingSyncApGestures(LightingRuntime &s,bool ap){
+  if(s.apGestureGuard==ap)return;
+  s.apGestureGuard=ap;
+  lightingHsTriplePullResetPure(s.hsGesture);
+  if(s.hs2.armed&&s.hs2.pull)s.strobeReleaseNeeded=true;
+  lightingHs2DisarmPure(s.hs2);
+  const bool release=s.ext.releaseNeeded||s.extStalk249Sent;
+  lightingExtGestureResetPure(s.ext);
+  s.ext.releaseNeeded=release;
+  s.ext.prevPressed=s.ext.pressed=(activeTurnSignalVariant==TURN_SIGNAL_STALK)
+    ?s.prevPull==LIGHTING_249_HIGH_BEAM_PULL:s.beamButtonDown;
+}
 static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *data,uint32_t epoch,uint32_t ms){
   if(!data||dlc>8u||id>0x7ffu||epoch==0u)return;
   const bool ap=lightingApSnapshot(ms);
@@ -429,27 +450,29 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
         const bool hbPressedRaw=lightingVcleftHighBeamBtnPure(data,dlc,hbMux1);
         const bool vcEcho=hbMux1&&s.vcleftMux1.sent&&lightingAgeOkPure(ms,s.vcleftMux1.sentMs,199u)&&
             memcmp(data,s.vcleftMux1.last,8)==0;
-        if(hbMux1&&!vcEcho){
+        if(hbMux1&&!vcEcho&&activeTurnSignalVariant!=TURN_SIGNAL_STALK){
           s.vcleftMux1.valid=true;s.vcleftMux1.ms=ms;s.vcleftMux1.dlc=8;memcpy(s.vcleftMux1.data,data,8);
-          const bool hbPressed=hbPressedRaw;
-          const bool wasHbPressed=s.ext.pressed;
-          lightingExtGestureFeedPure(s.ext,lightingStalklessGesture,lightingDoubleFlashCount,hbPressed,ms);
-          if(activeTurnSignalVariant!=TURN_SIGNAL_STALK){
-            bool strobeDisarmedThisPress=false;
+          lightingSyncApGestures(s,ap);
+          const bool edge=hbPressedRaw&&!s.beamButtonDown;
+          s.beamButtonDown=hbPressedRaw;
+          if(ap){
+            if(edge&&s.hs2.armed){
+              if(s.hs2.pull)s.strobeReleaseNeeded=true;
+              lightingHs2DisarmPure(s.hs2);
+            }else if(edge&&lightingPermission){
+              lightingAp1RunStepPure(s.run,true,true,true,ms);
+            }
+          }else{
+            lightingExtGestureFeedPure(s.ext,lightingStalklessGesture,lightingDoubleFlashCount,hbPressedRaw,ms);
             if(lightingStrobeGesture){
-              const bool pullEdge=hbPressed&&!wasHbPressed;
-              const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,pullEdge,s.hs2.armed,s.hs2.armedAtMs,lightingHsStepMs);
+              const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,edge,s.hs2.armed,s.hs2.armedAtMs,lightingHsStepMs);
               if(act==LIGHTING_HS_ACTION_ARM){
                 lightingHs2ArmAtPure(s.hs2,ms);
                 s.strobeReleaseNeeded=false;
               }else if(act==LIGHTING_HS_ACTION_DISARM){
                 if(s.hs2.pull)s.strobeReleaseNeeded=true;
                 lightingHs2DisarmPure(s.hs2);
-                strobeDisarmedThisPress=true;
               }
-            }
-            if(lightingPermission&&ap&&hbPressed&&!wasHbPressed&&!strobeDisarmedThisPress){
-              lightingAp1RunStepPure(s.run,true,true,true,ms);
             }
           }
         }
@@ -499,11 +522,11 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
             ringHit=true;break;
           }
         }
-        // 只有「待机方向」的车端帧参与计数器分类：爆闪族发送时永远避开车端
-        // 后续 3 个计数（lighting249TxCounterPure），所以落在 +1/+2 上的待机帧
-        // 必然是车端的。PULL/PUSH 帧不进这个通道，回环判定与原来完全一致，
-        // AP 远光补推那串 PUSH（计数器连续 +1）因此不受影响。
-        carCounter=lighting249IsCarCounterPure(counter,s.stalkSccmCounterValid,s.stalkSccmCounter)&&idleDir;
+        // After a full stalk-template lifetime without TX a new, sequential
+        // PULL can match an old strobe in the ring. Keep the PUSH guard intact.
+        const bool freshPull=((data[1]>>4)&3u)==LIGHTING_249_HIGH_BEAM_PULL&&
+            !lightingAgeOkPure(ms,t.sentMs,300u)&&lightingAgeOkPure(ms,t.ms,300u);
+        carCounter=lighting249IsCarCounterPure(counter,s.stalkSccmCounterValid,s.stalkSccmCounter)&&(idleDir||freshPull);
         if(!carCounter){
           // 我方最后一帧若是待机帧，它与车端待机帧逐字节同形且不携带任何指令：
           // 当成回环丢掉只会让模板过期（爆闪断流）并把 prevPull 卡在 PULL 上
@@ -522,18 +545,21 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
           s.stalkAccepted++;
           // 计数器基线只跟随「不是我方回环」的帧：首帧建立、车端跳计数时的
           // 自愈都靠这一条，否则基线一旦落后就再也认不出车端帧。
-          if(!ringHit){s.stalkSccmCounter=counter;s.stalkSccmCounterValid=true;}
+          if(!ringHit||carCounter){s.stalkSccmCounter=counter;s.stalkSccmCounterValid=true;}
         }
         if(!stalk||(s.train.left==0&&!s.hs2.armed&&!s.strobeReleaseNeeded))t.counter=stalk?(data[1]&15u):(data[6]>>4);
         if(stalk){
           const uint8_t dir=(data[1]>>4)&3u;
           const bool quiet=!t.sent||!lightingAgeOkPure(ms,t.sentMs,LIGHTING_AP1_TX_QUIET_MS-1u);
-          lightingAp1RunStepPure(s.run,lightingPermission&&ap&&activeTurnSignalVariant==TURN_SIGNAL_STALK,dir==2u&&s.prevPush!=2u,quiet,ms);
+          if(activeTurnSignalVariant==TURN_SIGNAL_STALK){
+            lightingSyncApGestures(s,ap);
+            lightingAp1RunStepPure(s.run,lightingPermission&&ap,dir==2u&&s.prevPush!=2u,quiet,ms);
+          }
           s.prevPush=dir;if(dir==2u&&quiet)s.carPushMs=ms;
-          if(P4_LIGHTING_BODY_TX_SUPPORTED()&&activeTurnSignalVariant==TURN_SIGNAL_STALK&&quiet){
+          if(!ap&&P4_LIGHTING_BODY_TX_SUPPORTED()&&activeTurnSignalVariant==TURN_SIGNAL_STALK&&quiet){
             lightingExtGestureFeedPure(s.ext,lightingStalklessGesture,lightingDoubleFlashCount,dir==LIGHTING_249_HIGH_BEAM_PULL,ms);
           }
-          if(P4_LIGHTING_BODY_TX_SUPPORTED()&&lightingStrobeGesture&&activeTurnSignalVariant==TURN_SIGNAL_STALK){
+          if(!ap&&P4_LIGHTING_BODY_TX_SUPPORTED()&&lightingStrobeGesture&&activeTurnSignalVariant==TURN_SIGNAL_STALK){
             const bool pullEdge=(dir==LIGHTING_249_HIGH_BEAM_PULL&&s.prevPull!=LIGHTING_249_HIGH_BEAM_PULL);
             const int8_t act=lightingHsGestureFeedPure(s.hsGesture,ms,pullEdge,s.hs2.armed,s.hs2.armedAtMs,lightingHsStepMs);
             if(act==LIGHTING_HS_ACTION_ARM){
@@ -582,7 +608,7 @@ static void lightingService(){
   uint8_t stalkCounter=0,bodyCounter=0;
   bool requested=false,autoHazardWant=false,wantRearFogOn=false,isBurstEdge=false,horn3e9Next=false,fogHoldOffStep=false;
   bool extBodyNext=false,wantFrontFogOn=false,touchFrontFog=false,cornerHoldOffStep=false;
-  bool frontFogStrobeStep=false,frontFogStrobeRelease=false;
+  bool frontFogStrobeStep=false,frontFogStrobeRelease=false,touchRearFog=false;
   bool toggleTempEapReq=false,toggleTempEapTarget=false,togglePersistEapReq=false;
   portENTER_CRITICAL(&lightingSettingsMux);
   auto &s=lightingState;
@@ -602,8 +628,9 @@ static void lightingService(){
     s.frontFogStrobeAsserted=false;s.frontFogStrobeSent=false;
     s.rearFogBurstEdges=0u;s.rearFogBurstLevel=false;s.rearFogContinuousActive=false;s.rearFogAsserted=false;
     s.rearFogWeAsserted=false;s.rearFogRevHoldUntilMs=0u;s.rearFogUiZeroPending=false;
-    s.rearFogHoldOffLeft=0u;s.rearFogTurnOffTries=0u;
+    s.rearFogTurnOffTries=0u;
   } else {
+    lightingSyncApGestures(s,ap);
     lightingAp1RunStepPure(s.run,lightingPermission&&ap,false,true,now);
     lightingExtGestureStepPure(s.ext,lightingStalklessGesture,now);
     const bool beam=(lightingPermission&&ap&&s.run.running)||s.ext.latchedHighBeam;
@@ -654,7 +681,8 @@ static void lightingService(){
     lightingBeamReportPure(now,s.beam6Ms,s.beam6,s.beam5Ms,s.beam5,fresh,lit,cancel,s.beamD4,s.beam5Ms!=0u);
     LightingAp1TopupEventPure event={};
     bool train=false;
-    if(!(beam&&isStalkCar))lightingAp1PushResetPure(s.train);
+    // A repeated synthetic PUSH toggles the car lamp. AP holds only the 0x3E9 decision.
+    if(ap||!(beam&&isStalkCar))lightingAp1PushResetPure(s.train);
     else if(fresh||s.train.left!=0u)train=lightingAp1TopupDuePure(s.train,beam,fresh,lit,s.carPushMs!=0u&&lightingAgeOkPure(now,s.carPushMs,119u),s.carPushMs,now,LIGHTING_TOPUP_PROFILE_RETRY,&event);
 
     const bool stalkFresh=!blinkerBusy&&s.stalk.valid&&lightingAgeOkPure(now,s.stalk.ms,300u)&&(s.stalk.data[2]&15u)==0u;
@@ -758,7 +786,7 @@ static void lightingService(){
         if((bodyOut.data[0]&0x03u)==0u)bodyOut.data[0]=(uint8_t)(bodyOut.data[0]|0x01u);
         extBodyNext=true;horn3e9Next=false;
       }else{
-        lightingApplyApForcedHighBeamPure(bodyOut.data,false,true);
+        if(bodyReleaseNow)lightingApplyApForcedHighBeamPure(bodyOut.data,false,true);
         extBodyNext=false;horn3e9Next=false;
         if(!isStalkCar){s.strobeReleaseNeeded=false;s.ext.releaseNeeded=false;s.horn.releaseNeeded=false;}
       }
@@ -766,11 +794,10 @@ static void lightingService(){
       bodyOut.data[7]=teslaAdditiveChecksumPure(0x3e9u,bodyOut.data);s.lastBodyAttempt=now;
     }
 
-    // B2) 无拨杆车型 0x3C2 VCLEFT_switchStatus MUX1 高光按键注入（支持日间/非AP远光闪灯、爆闪、双按、长按锁存与 AP 强制远光补发）
+    // B2) 无拨杆车型 0x3C2 VCLEFT_switchStatus MUX1 高光按键注入（支持日间/非AP远光闪灯、爆闪、双按、长按锁存，AP 下不补按键）
     if(!isStalkCar&&!blinkerBusy&&s.vcleftMux1.valid&&lightingAgeOkPure(now,s.vcleftMux1.ms,1500u)){
-      const bool apBeamNeed3c2=(lightingPermission&&ap&&s.run.running)&&!lit;
-      const bool vcWantOn=bodyStrobeActive?bodyStrobeLevel:(s.ext.latchedHighBeam||apBeamNeed3c2);
-      const bool vcActive=bodyStrobeActive||s.ext.latchedHighBeam||apBeamNeed3c2;
+      const bool vcWantOn=bodyStrobeActive?bodyStrobeLevel:s.ext.latchedHighBeam;
+      const bool vcActive=bodyStrobeActive||s.ext.latchedHighBeam;
       const bool vcRelease=(!vcActive&&s.vcleft3c2Sent);
       const bool vcFlipped=(vcActive&&(vcWantOn!=s.lastVcleftPullSent||!s.vcleft3c2Sent));
       if((vcActive||vcRelease)&&(vcFlipped||uint32_t(now-s.lastVcleftAttempt)>=20u)){
@@ -785,7 +812,7 @@ static void lightingService(){
       }
     }
 
-    // B3) 0x3C2 VCLEFT_switchStatus MUX0 Byte 0 Bit 2 脉冲喇叭注入（长按 2 秒松手开启，再按取消）
+    // B3) 0x3C2 VCLEFT_switchStatus MUX0 Byte 0 Bit 2 脉冲喇叭注入（长按 2 秒启动，松手停止）
     if(s.hornPulseTestUntilMs!=0u&&(int32_t)(now-s.hornPulseTestUntilMs)>=0){
       s.hornPulseTestUntilMs=0u;
       if(s.hornPulse.active){s.hornPulse.active=false;s.hornPulse.level=false;s.hornPulse.activeStartMs=0u;s.hornPulse.releaseNeeded=true;}
@@ -819,7 +846,7 @@ static void lightingService(){
     }
 
     // C) 0x273 前后雾灯融合随动通路（后雾灯领航 + 倒车后雾灯 + 转向辅助前雾灯）
-    if(s.vcCtrl.valid){
+    if(s.vcCtrl.valid&&s.vcCtrlBodySeen&&lightingAgeOkPure(now,s.vcCtrl.ms,1500u)){
       const bool revRaw=lightingReverseRearFog&&gearMs!=0u&&lightingAgeOkPure(now,gearMs,1000u)&&gear==TESLA_GEAR_R;
       if(revRaw){
         uint32_t hold=now+250u;
@@ -828,12 +855,14 @@ static void lightingService(){
         s.rearFogRevHoldUntilMs=0u;
       }
       const bool reverseDemand=lightingReverseRearFog&&s.rearFogRevHoldUntilMs!=0u;
-      const bool steadyDemand=reverseDemand||lightingPilotMode==3u;
+      const bool steadyDemand=reverseDemand||(ap&&lightingPilotMode==3u);
+      const bool pulseDemand=ap&&lightingPilotMode==2u;
+      const bool stockRearOn=(s.vcCtrl.data[LIGHTING_273_D2]&LIGHTING_273_REAR_FOG_MASK)!=0u;
       const bool fogFbFresh=lightingAgeOkPure(now,s.rearFogLampMs,1500u);
       bool send273=false;
       const bool continuousBurst=(lightingPilotMode==4u&&s.rearFogContinuousActive);
       if(s.rearFogBurstEdges>0u||continuousBurst){
-        s.rearFogUiZeroPending=false;s.rearFogHoldOffLeft=0u;
+        s.rearFogUiZeroPending=false;
         if(s.lastRearFogEdgeMs==0u||uint32_t(now-s.lastRearFogEdgeMs)>=LIGHTING_REAR_FOG_HALF_PERIOD_MS){
           wantRearFogOn=continuousBurst?(s.lastRearFogEdgeMs==0u?!s.rearFogBurstLevel:!s.rearFogBurstLevel):((s.rearFogBurstEdges%2u)==0u);
           send273=true;isBurstEdge=true;
@@ -842,7 +871,6 @@ static void lightingService(){
           send273=true;
         }
       }else if(steadyDemand){
-        s.rearFogHoldOffLeft=0u;
         if(s.rearFogFollowPending){
           s.rearFogFollowPending=false;
           const bool stockOn=(s.vcCtrl.data[LIGHTING_273_D2]&LIGHTING_273_REAR_FOG_MASK)!=0u;
@@ -853,39 +881,31 @@ static void lightingService(){
         }else{
           s.rearFogUiZeroPending=false;
         }
-      }else if(lightingPilotMode==2u){
-        s.rearFogUiZeroPending=false;s.rearFogHoldOffLeft=0u;s.rearFogWeAsserted=false;
+      }else if(pulseDemand&&!stockRearOn){
+        s.rearFogUiZeroPending=false;s.rearFogWeAsserted=false;
         s.rearFogFollowPending=false;
         wantRearFogOn=(now%1000u)<450u;
         if(wantRearFogOn!=s.rearFogAsserted||uint32_t(now-s.lastRearFogAttempt)>=40u){
           send273=true;
         }
-      }else if(s.rearFogWeAsserted||s.rearFogAsserted||s.rearFogHoldOffLeft>0u){
+      }else if(s.rearFogWeAsserted||s.rearFogAsserted){
+        // Release immediately on AP exit, timeout or UI off even if the ON
+        // request consumed the last stock frame. Never cancel a stock request.
         s.rearFogUiZeroPending=false;
-        if(s.rearFogLevelHold){
-          if(s.rearFogHoldOffLeft==0u)s.rearFogHoldOffLeft=2u;
-          wantRearFogOn=false;
-          if(s.rearFogFollowPending){
-            s.rearFogFollowPending=false;
-            send273=true;fogHoldOffStep=true;
-          }
-        }else if(s.rearFogFollowPending){
+        if(stockRearOn){
+          s.rearFogWeAsserted=s.rearFogAsserted=false;
+          s.rearFogTurnOffTries=0u;
+        }else if(s.rearFogAsserted||s.rearFogFollowPending){
           s.rearFogFollowPending=false;
-          const bool stockOn=(s.vcCtrl.data[LIGHTING_273_D2]&LIGHTING_273_REAR_FOG_MASK)!=0u;
-          const bool stillOn=fogFbFresh&&s.rearFogLampOn;
-          if(stockOn||stillOn){
-            if(s.rearFogTurnOffTries<3u){
-              wantRearFogOn=false;send273=true;s.rearFogTurnOffTries++;
-            }else{
-              s.rearFogWeAsserted=false;s.rearFogAsserted=false;s.rearFogTurnOffTries=0u;
-            }
+          if(s.rearFogAsserted||(fogFbFresh&&s.rearFogLampOn&&s.rearFogTurnOffTries<3u)){
+            wantRearFogOn=false;send273=true;fogHoldOffStep=true;
           }else{
-            s.rearFogWeAsserted=false;s.rearFogAsserted=false;s.rearFogTurnOffTries=0u;
+            s.rearFogWeAsserted=false;
+            s.rearFogTurnOffTries=0u;
           }
-        }else if(fogFbFresh&&!s.rearFogLampOn){
-          s.rearFogWeAsserted=false;s.rearFogAsserted=false;s.rearFogTurnOffTries=0u;
         }
       }
+      touchRearFog=send273;
 
       // 转向辅助照明 & 前雾灯手动开关 & 前雾灯跟随爆闪（0x273 d0 bit3）
       bool fogFollowActive=false,fogFollowLevel=false;
@@ -941,7 +961,7 @@ static void lightingService(){
         sendFog=true;
         fogOut.can_id=LIGHTING_ID_VEHICLE_CONTROL;fogOut.can_dlc=s.vcCtrl.dlc>=3u?s.vcCtrl.dlc:8u;
         memcpy(fogOut.data,s.vcCtrl.data,8);
-        if(s.rearFogBurstEdges>0u||continuousBurst||steadyDemand||lightingPilotMode==2u||s.rearFogWeAsserted||s.rearFogAsserted||fogHoldOffStep){
+        if(touchRearFog){
           fogOut.data[LIGHTING_273_D2]=wantRearFogOn
             ?(uint8_t)(fogOut.data[LIGHTING_273_D2]|LIGHTING_273_REAR_FOG_MASK)
             :(uint8_t)(fogOut.data[LIGHTING_273_D2]&~LIGHTING_273_REAR_FOG_MASK);
@@ -1015,7 +1035,7 @@ static void lightingService(){
     if(result==ESP_OK){
       lightingTxOk++;
       s.vcCtrl.sent=true;s.vcCtrl.sentMs=now;memcpy(s.vcCtrl.last,fogOut.data,8);
-      s.rearFogAsserted=wantRearFogOn;
+      if(touchRearFog)s.rearFogAsserted=wantRearFogOn;
       if(touchFrontFog){
         if(frontFogStrobeStep){
           s.frontFogStrobeSent=true;
@@ -1040,13 +1060,11 @@ static void lightingService(){
         s.rearFogBurstLevel=wantRearFogOn;
         s.lastRearFogEdgeMs=now;
       }else if(fogHoldOffStep){
-        if(s.rearFogHoldOffLeft>0u)s.rearFogHoldOffLeft--;
-        if(s.rearFogHoldOffLeft==0u){s.rearFogWeAsserted=false;s.rearFogAsserted=false;}
-      }else if(wantRearFogOn&&(lightingPilotMode==3u||s.rearFogRevHoldUntilMs!=0u)){
+        ++s.rearFogTurnOffTries;
+        s.rearFogWeAsserted=s.rearFogTurnOffTries<3u;
+      }else if(touchRearFog&&wantRearFogOn){
         s.rearFogWeAsserted=true;
-      }else if(wantRearFogOn&&s.rearFogWeAsserted&&lightingPilotMode!=2u){
-        s.rearFogTurnOffTries++;
-        if(s.rearFogTurnOffTries>=3u){s.rearFogWeAsserted=false;s.rearFogAsserted=false;}
+        s.rearFogTurnOffTries=0u;
       }
     }else lightingTxFail++;
     portEXIT_CRITICAL(&lightingSettingsMux);

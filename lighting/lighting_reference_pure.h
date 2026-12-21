@@ -1905,10 +1905,16 @@ static inline void lightingHornFlashObservePure(LightingHornFlashPure &s, bool e
   s.prevPressed = pressedNow;
 }
 
+// The RX task can publish a newer timestamp while the service task waits
+// for the state lock. Signed deltas tolerate that skew and millis() rollover.
+static inline bool lightingHornElapsedPure(uint32_t now, uint32_t since, uint32_t delayMs) {
+  return (int32_t)(now - since) >= (int32_t)delayMs;
+}
+
 static inline bool lightingHornFlashStepPure(LightingHornFlashPure &s, bool enabled,
                                              uint32_t nowMs) {
   if (s.pressed && s.lastMux0Ms != 0u &&
-      (uint32_t)(nowMs - s.lastMux0Ms) >= LIGHTING_HORN_STALE_MS) {
+      lightingHornElapsedPure(nowMs, s.lastMux0Ms, LIGHTING_HORN_STALE_MS)) {
     s.pressed = false;
     s.prevPressed = false;
   }
@@ -1928,7 +1934,7 @@ static inline bool lightingHornFlashStepPure(LightingHornFlashPure &s, bool enab
     s.releaseNeeded = true;
     return false;
   }
-  if ((uint32_t)(nowMs - s.lastEdgeMs) >= LIGHTING_HORN_FLASH_HALF_MS) {
+  if (lightingHornElapsedPure(nowMs, s.lastEdgeMs, LIGHTING_HORN_FLASH_HALF_MS)) {
     s.lastEdgeMs = nowMs;
     if (s.burstEdgesLeft > 0u) {
       s.burstEdgesLeft--;
@@ -2000,7 +2006,7 @@ static inline void lightingHornPulseStartPure(LightingHornPulsePure &s, uint32_t
 
 static inline bool lightingHornPulseHeldLongPure(const LightingHornPulsePure &s, uint32_t stamp) {
   return s.pressed && !s.maxRunLatched && s.pressStartMs != 0u &&
-         (uint32_t)(stamp - s.pressStartMs) >= LIGHTING_HORN_PULSE_HOLD_MS;
+         lightingHornElapsedPure(stamp, s.pressStartMs, LIGHTING_HORN_PULSE_HOLD_MS);
 }
 
 static inline void lightingHornPulseObservePure(LightingHornPulsePure &s, bool enabled,
@@ -2008,6 +2014,13 @@ static inline void lightingHornPulseObservePure(LightingHornPulsePure &s, bool e
                                                 uint32_t nowMs) {
   if (!validMux0) return;
   const uint32_t stamp = nowMs != 0u ? nowMs : 1u;
+  // Check gaps here as well: if service was blocked there was no timeout tick.
+  if (s.pressed && s.lastMux0Ms != 0u &&
+      lightingHornElapsedPure(stamp, s.lastMux0Ms, LIGHTING_HORN_STALE_MS)) {
+    lightingHornPulseStopPure(s);
+    s.pressed = s.prevPressed = false;
+    s.pressStartMs = 0u;
+  }
   s.lastMux0Ms = stamp;
   if (!enabled) {
     lightingHornPulseStopPure(s);
@@ -2036,7 +2049,7 @@ static inline bool lightingHornPulseStepPure(LightingHornPulsePure &s, bool enab
   const uint32_t stamp = nowMs != 0u ? nowMs : 1u;
   // 车端 MUX0 断流 >= 600 ms：无法确认仍在按住，按松手处理（安全优先）
   if (s.pressed && s.lastMux0Ms != 0u &&
-      (uint32_t)(stamp - s.lastMux0Ms) >= LIGHTING_HORN_STALE_MS) {
+      lightingHornElapsedPure(stamp, s.lastMux0Ms, LIGHTING_HORN_STALE_MS)) {
     s.pressed = false;
     s.prevPressed = false;
     s.pressStartMs = 0u;
@@ -2053,13 +2066,13 @@ static inline bool lightingHornPulseStepPure(LightingHornPulsePure &s, bool enab
     else return false;
   }
   if (s.activeStartMs != 0u &&
-      (uint32_t)(stamp - s.activeStartMs) >= LIGHTING_HORN_PULSE_MAX_RUN_MS) {
+      lightingHornElapsedPure(stamp, s.activeStartMs, LIGHTING_HORN_PULSE_MAX_RUN_MS)) {
     lightingHornPulseStopPure(s);
     if (s.pressed) s.maxRunLatched = true;
     return false;
   }
   const uint32_t holdMs = s.level ? LIGHTING_HORN_PULSE_ON_MS : LIGHTING_HORN_PULSE_OFF_MS;
-  if ((uint32_t)(stamp - s.lastEdgeMs) >= holdMs) {
+  if (lightingHornElapsedPure(stamp, s.lastEdgeMs, holdMs)) {
     s.lastEdgeMs = stamp;
     s.level = !s.level;
   }

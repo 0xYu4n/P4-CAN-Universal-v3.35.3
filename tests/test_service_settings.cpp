@@ -3,8 +3,8 @@
 #include <cstring>
 #include <initializer_list>
 using portMUX_TYPE=int;using esp_err_t=int;
-constexpr int portMUX_INITIALIZER_UNLOCKED=0,pdTRUE=1,ESP_OK=0,ESP_ERR_INVALID_STATE=-1,CAN_TX_FRESH_BOTH=3;
-constexpr uint8_t P4_CHASSIS=1,P4_BODY=0;
+constexpr int portMUX_INITIALIZER_UNLOCKED=0,pdTRUE=1,ESP_OK=0,ESP_ERR_INVALID_STATE=-1;
+constexpr uint8_t P4_BODY=0;
 #define pdMS_TO_TICKS(x) (x)
 int canTxBarrierMutex=1;bool held=false,canTxAdministrativeHold=false,twaiReady=true,passive=false,ready=true,admission=true,fresh=true;
 uint32_t now=100;struct{uint32_t epoch=3;}canTxBarrierState;
@@ -34,15 +34,15 @@ int main(){
  int n=sent;serviceSettingsLoad();assert(sent==n);
  passive=true;assert(serviceSettingsEnter()!=0&&sent==n);passive=false;
  assert(serviceSettingsSetRestore(true));chinaRestoreEnabled=false;serviceSettingsLoad();assert(chinaRestoreEnabled);
- uint8_t data[8]={};
- for(int byte=0;byte<256;byte++){
-  for(int i=0;i<8;i++)data[i]=byte+i;
-  chinaRestoreEcho(1,0x331,6,data,3,now);assert(lastBus==1&&lastId==0x331&&lastDlc==6);
-  assert(last[0]==((data[0]&0xc0)|0x1b));for(int i=1;i<6;i++)assert(last[i]==data[i]);
- }
- n=sent;chinaRestoreEcho(0,0x331,6,data,3,now);chinaRestoreEcho(1,0x331,8,data,3,now);chinaRestoreEcho(1,0x331,6,data,2,now);assert(sent==n);
- canTxAdministrativeHold=true;chinaRestoreEcho(1,0x331,6,data,3,now);assert(sent==n);canTxAdministrativeHold=false;
- passive=true;chinaRestoreEcho(1,0x331,6,data,3,now);assert(sent==n);passive=false;
+ // amen.21 unified the restore sender. Service settings only count its results.
+ assert(serviceSettingsRestoreNvsSnapshot());
+ serviceSettingsSetRestoreMemoryOnly(false);
+ assert(!serviceSettingsRestoreSnapshot()&&serviceSettingsRestoreNvsSnapshot());
+ serviceSettingsLoad();assert(serviceSettingsRestoreSnapshot());
+ serviceSettingsRecordRestoreTx(true);
+ serviceSettingsRecordRestoreTx(false);
+ assert(chinaRestoreTxOk==1&&chinaRestoreTxFail==1&&sent==n);
  writeOk=false;assert(!serviceSettingsSetRestore(false)&&chinaRestoreEnabled);writeOk=true;
- assert(serviceSettingsSetRestore(false));chinaRestoreEcho(1,0x331,6,data,3,now);assert(sent==n);
+ assert(serviceSettingsSetRestore(false)&&!chinaRestoreEnabled&&!serviceSettingsRestoreNvsSnapshot());
+ assert(sent==n);
 }

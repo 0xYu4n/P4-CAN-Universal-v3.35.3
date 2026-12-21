@@ -259,6 +259,35 @@ int main() {
     assert(lightingHornDiag.maxGapMs >= 1000);
   }
 
+  // RX can update lastMux0Ms after the service tick sampled millis().
+  // A 1 ms scheduling race must neither cancel a real hold nor start it early.
+  {
+    lightingState = {};
+    lightingHornDiag = {};
+    sent.clear();
+    for (uint32_t t = 55000; t <= 57000; t += 50) {
+      now = t;
+      gear118Ms = nagCtx.lastVehicleSpeedMs = now;
+      sendStockHorn(true);
+      --now;
+      lightingService();
+      if (t < 57000) assert(!lightingState.hornPulse.active && sent.empty());
+    }
+    now = 57000; lightingService();
+    assert(lightingState.hornPulse.active && lightingHornDiag.staleResets == 0);
+    assert(lightingHornDiag.pulseStarts == 1 && !sent.empty());
+    now += 50; sendStockHorn(false); lightingService();
+    assert(!lightingState.hornPulse.active);
+  }
+  // A long pause in the service task must not join two isolated samples.
+  {
+    lightingState = {};
+    sent.clear();
+    now = 57500; sendStockHorn(true);
+    now = 59600; sendStockHorn(true); lightingService();
+    assert(!lightingState.hornPulse.active && sent.empty());
+  }
+
   // ── 网页「测试脉冲」：跳过长按识别，2 秒脉冲后自动释放 ──
   {
     lightingState = {};

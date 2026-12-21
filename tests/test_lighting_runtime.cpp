@@ -41,7 +41,7 @@ static FeifanBodySnapshot feifanBodySnapshot(){return FeifanBodySnapshot{};}
 #include "fakes/eap_settings_fake.h"
 #include "runtime_gate_pure.h"
 #include "lighting/lighting_runtime.h"
-struct String:std::string{using std::string::string;String(std::string s):std::string(s){}int toInt()const{return std::stoi(*this);}};
+struct String:std::string{using std::string::string;String(std::string s):std::string(s){}int toInt()const{return std::atoi(c_str());}};
 struct{std::map<std::string,String> args;int status=0;bool hasArg(const char*k){return args.count(k);}String arg(const char*k){return args[k];}void send(int code,const char*,const String&){status=code;}}server;
 struct JsonWriterArduino{JsonWriterArduino(String&){}void boolean(const char*,bool){}void u32(const char*,uint32_t){}void string(const char*,const char*){}void finish(){}};
 bool httpBoolArg(const char*k,bool &out){auto v=server.arg(k);if(v!="0"&&v!="1")return false;out=v=="1";return true;}
@@ -59,22 +59,18 @@ int main(){
  stalk(2);assert(lightingState.run.running);lightingService();assert(sent.size()==1&&sent.back().can_id==0x3e9);
  assert(sent.back().bus==0&&sent.back().data[0]==0xf1&&(sent.back().data[1]&0x18)==0x10&&(sent.back().data[3]&1)==0);
  assert(sent.back().data[7]==teslaAdditiveChecksumPure(0x3e9,sent.back().data));
- // Car returns idle: a continuous-counter four-PUSH train, 10ms apart.
- now=230;fresh();stalk(0);body();dark();lightingService();
- int pushes=0;uint8_t prev=7;
- for(int i=0;i<4;i++){
-  if(i){now+=10;fresh();lightingService();}
-  const auto &f=sent.back();assert(f.can_id==0x249&&f.bus==0&&f.can_dlc==4);
-  assert(((f.data[1]>>4)&3)==2&&(f.data[1]&15)==((prev+1)&15));prev=f.data[1]&15;
-  assert(f.data[2]==0xb0&&f.data[3]==0x31&&f.data[0]==leftStalkChecksumPure(f.data,prev));pushes++;
-  auto copy=f;lightingObserve(0,0x249,4,copy.data,3,now+1);assert(lightingState.run.running);
+ // AP holds a steady decision even when lamp feedback stays dark.
+ for(int i=0;i<24;i++){
+   now+=25;fresh();stalk(0);body();dark();lightingService();
+   assert(lightingState.run.running&&!lightingState.train.left);
+   assert(sent.back().can_id==0x3e9&&(sent.back().data[1]&0x18)==0x10);
  }
- assert(pushes==4);
+ for(const auto &f:sent)assert(f.can_id==0x3e9);
  // Second driver PUSH after echo guard stops ALL high-beam writes.
  now=1100;fresh();stalk(0);stalk(2);assert(!lightingState.run.running);auto n=sent.size();lightingService();
  // amen.16 起：停止时补一帧 0x3E9 释放帧（远光请求位清零），之后不再发帧。
  assert(sent.size()==n+1&&sent.back().can_id==0x3e9&&(sent.back().data[1]&0x18)==0);n=sent.size();lightingService();assert(sent.size()==n);
- now+=600;fresh();stalk(0);stalk(2);assert(lightingState.run.running);gateAPActive=false;lightingService();assert(!lightingState.run.running);
+ now+=LIGHTING_AP_BEAM_PUSH_GUARD_MS;fresh();stalk(0);stalk(2);assert(lightingState.run.running);gateAPActive=false;lightingService();assert(!lightingState.run.running);
  // Stale AP and missing timestamps close the gate.
  gateAPActive=true;lastDASStatusMillis=0;assert(!lightingApSnapshot(now));lastDASStatusMillis=100;now=4000;assert(!lightingApSnapshot(now));
  // Dynamic brake: only D, pedal, >8km/h; modifies no hazard/headlight bits.
@@ -89,41 +85,72 @@ int main(){
  // No output when passive, held, not ready, or after recovery epoch change.
  n=sent.size();passive=true;now+=20;lightingService();assert(sent.size()==n);passive=false;ready=false;lightingService();assert(sent.size()==n);ready=true;
  canTxBarrierState.epoch++;lightingService();assert(sent.size()==n&&!lightingState.body.valid);
- // Failed enqueue does not consume stalk train or counter; normal blinker wins.
- reset();lightingSettingsSave(true,0);body();stalk(2);now=230;fresh();stalk(0);dark();txSuccess=false;lightingService();assert(lightingState.train.left==4&&lightingState.stalk.counter==7);
- txSuccess=true;activeTurn=6;now+=10;lightingService();assert(sent.back().can_id==0x3e9);activeTurn=0;now+=10;lightingService();assert(sent.back().can_id==0x249);
+ // A failed release must be retried, including after AP exit.
+ reset();lightingSettingsSave(true,0);body();stalk(2);lightingService();assert(lightingState.extBody3e9Sent);
+ gateAPActive=false;txSuccess=false;now+=20;lightingService();assert(lightingState.extBody3e9Sent);
+ txSuccess=true;now+=20;lightingService();assert(!lightingState.extBody3e9Sent);
  // Reject malformed frames and never arm the saved permission on stalkless profiles.
  reset();uint8_t bad[8]={};lightingObserve(0,0x249,3,bad,3,now);lightingObserve(0,0x249,4,bad,3,now);lightingObserve(0,0x3e9,8,bad,3,now);assert(!lightingState.stalk.valid&&!lightingState.body.valid);
  lightingSettingsSave(true,0);activeTurnSignalVariant=2;stalk(2);body();lightingService();assert(!lightingState.run.running&&sent.empty());activeTurnSignalVariant=1;
- // Stalkless: AP forced high beam drives 0x3E9 + 0x3C2 MUX1 until 0x3F5 reports lit,
- // and disarming strobe does not toggle AP forced high beam.
- reset();activeTurnSignalVariant=2;lightingSettingsSaveAll(true,0,true,0,false,false);body();
- {uint8_t c2[8]={0x01,0,0,0,0,0,0,0};lightingObserve(0,0x3c2,8,c2,3,now);}
- now+=10;fresh();
- {uint8_t c2p[8]={0x01,0,0,0,0,0x80,0,0};lightingObserve(0,0x3c2,8,c2p,3,now);}
- assert(lightingState.run.running);
- now+=10;fresh();lightingService();
- assert(sent.size()>=2);
- bool saw3e9=false,saw3c2=false;
- for(const auto &f:sent){
-  if(f.can_id==0x3e9&&(f.data[1]&0x18)==0x10)saw3e9=true;
-  if(f.can_id==0x3c2&&(f.data[5]&0xc0)==0x80)saw3c2=true;
+ // Stalkless: one AP keypress cannot enter the pulse gesture path, even
+ // if feedback alternates and a mirrored idle stalk frame also arrives.
+ reset();activeTurnSignalVariant=2;lightingSettingsSaveAll(true,0,true,0,false,false);
+ lightingStalklessGesture=true;lightingDoubleFlashCount=3;body();
+ auto beamKey=[](bool pressed){
+   uint8_t d[8]={1,0,0,0,0,static_cast<uint8_t>(pressed?0x80:0),0,0};
+   lightingObserve(P4_BODY,0x3c2,8,d,3,now);
+ };
+ beamKey(false);now+=10;beamKey(true);
+ for(int i=0;i<24;i++){
+   now+=25;fresh();stalk(0);body();beamKey(i==0);
+   uint8_t lamp[8]={};lamp[4]=(i%2)?0x20:0;
+   lightingObserve(P4_BODY,0x3f5,8,lamp,3,now);lightingService();
+   assert(lightingState.run.running&&!lightingState.hs2.armed&&!lightingState.ext.doubleBurstEdgesLeft);
  }
- assert(saw3e9&&saw3c2);
- // Once 0x3F5 confirms high beam is lit, 0x3C2 releases while 0x3E9 holds.
- {uint8_t lit3f5[8]={0,0,0,0,0x20,0,0,0};lightingObserve(0,0x3f5,8,lit3f5,3,now);}
- sent.clear();now+=25;fresh();lightingService();
- assert(sent.size()==2&&sent[0].can_id==0x3e9&&sent[1].can_id==0x3c2&&(sent[1].data[5]&0xc0)==0);
+ assert(!sent.empty());
+ for(const auto &f:sent)assert(f.can_id==0x3e9&&(f.data[1]&0x18)==0x10);
  // Disarming strobe via 0x3C2 press must not flip s.run.running.
  lightingSetStrobeActive(true);lightingState.hs2.armedAtMs=now;
  now+=700;fresh();
  {uint8_t c2r[8]={0x01,0,0,0,0,0,0,0};lightingObserve(0,0x3c2,8,c2r,3,now);}
  {uint8_t c2p[8]={0x01,0,0,0,0,0x80,0,0};lightingObserve(0,0x3c2,8,c2p,3,now);}
  assert(!lightingState.hs2.armed&&lightingState.run.running);
+ now+=1000;fresh();beamKey(false);beamKey(true);lightingService();
+ assert(!lightingState.run.running&&!lightingState.hs2.armed);
+ lightingStalklessGesture=false;lightingDoubleFlashCount=0;
  activeTurnSignalVariant=1;
+ // AP pilot modes wait for valid AP, release on exit and never override
+ // a stock request. Both mode codes are persisted across power cycles.
+ auto fog=[](bool stock){
+   uint8_t d[8]={0x81,0,static_cast<uint8_t>(stock?0x80:0),1,2,3,4,5};
+   lightingObserve(P4_BODY,0x273,8,d,3,now);
+ };
+ for(uint8_t mode:{2,3}){
+   reset();gateAPActive=false;lightingSettingsSaveAll(false,0,false,mode,false,false);
+   fog(false);lightingService();assert(sent.empty());
+   gateAPActive=true;dasAutopilotStateValid=false;lightingService();assert(sent.empty());
+   dasAutopilotStateValid=true;lightingService();
+   assert(sent.size()==1&&sent.back().can_id==0x273&&(sent.back().data[2]&0x80));
+   now+=10;gateAPActive=false;txSuccess=false;lightingService();assert(lightingState.rearFogAsserted);
+   now+=10;txSuccess=true;lightingService();
+   assert(!lightingState.rearFogAsserted&&!(sent.back().data[2]&0x80));
+   n=sent.size();now+=20;lightingService();assert(sent.size()==n);
+   now=1100;fresh();gateAPActive=true;fog(false);lightingService();assert(lightingState.rearFogAsserted);
+   now+=LIGHTING_AP_GATE_FRESH_MS+1;fog(false);lightingService();
+   assert(!lightingState.rearFogAsserted&&!(sent.back().data[2]&0x80));
+   now+=200;fresh();fog(true);n=sent.size();lightingService();assert(sent.size()==n);
+   gateAPActive=false;lightingService();assert(sent.size()==n);
+   now=6100;fresh();gateAPActive=true;fog(false);lightingService();assert(lightingState.rearFogAsserted);
+   server.args={{"pilotMode","0"}};httpLightingUpdate();lightingService();
+   assert(server.status==200&&!lightingState.rearFogAsserted&&!(sent.back().data[2]&0x80));
+ }
+ reset();gateAPActive=false;gear118Raw=TESLA_GEAR_R;
+ lightingSettingsSaveAll(false,0,false,3,true,false);fog(false);lightingService();
+ assert(lightingState.rearFogAsserted);gear118Raw=TESLA_GEAR_D;now+=260;lightingService();
+ assert(!lightingState.rearFogAsserted);
  // Stalk strobe gesture: "two pulls, pause, two pulls" must NOT arm; only three
  // consecutive quick pulls arm, and the pull right after arming is swallowed.
- reset();lightingSettingsSaveAll(false,0,true,0,false,false);body();stalk(0);
+ reset();gateAPActive=false;lightingSettingsSaveAll(false,0,true,0,false,false);body();stalk(0);
  now+=200;fresh();stalk(0);stalk(1);
  now+=200;fresh();stalk(0);stalk(1);
  now+=600;fresh();stalk(0);stalk(1);
@@ -153,7 +180,7 @@ int main(){
  // 的几帧上，旧实现按字节全等把它们当回环丢掉 → 模板过期、爆闪断流、
  // prevPull 卡在 PULL。新实现按计数器分类，车端帧一帧都不能丢。
  {
-  reset();activeTurnSignalVariant=1;lightingSettingsSaveAll(false,0,true,0,false,false);body();
+  reset();gateAPActive=false;activeTurnSignalVariant=1;lightingSettingsSaveAll(false,0,true,0,false,false);body();
   uint8_t carCnt=3;
   auto sccm=[&](uint8_t dir){
    uint8_t d[4]={0,0xb0,0,0x31};
@@ -197,6 +224,6 @@ int main(){
  writeOk=false;assert(!lightingSettingsSave(false,0)&&lightingPermission&&lightingBrakeMode==2);writeOk=true;
  server.args={{"dynamicBrakeMode","junk"}};httpLightingUpdate();assert(server.status==400);
  server.args={{"apForcedHighBeam","0"}};httpLightingUpdate();assert(server.status==200&&!lightingPermission);
- activeTurnSignalVariant=2;server.args={{"apForcedHighBeam","1"}};httpLightingUpdate();assert(server.status==409&&!lightingPermission);
+ activeTurnSignalVariant=2;server.args={{"apForcedHighBeam","1"}};httpLightingUpdate();assert(server.status==200&&lightingPermission);
  httpLightingStats();assert(server.status==200);
 }
