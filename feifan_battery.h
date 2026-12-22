@@ -64,6 +64,8 @@ struct FeifanBatterySnapshot {
   uint8_t  last33A[8];
 };
 
+static constexpr uint32_t FF_BATT_FRESH_MS = 5000u;
+static volatile bool     ffBattSocFromRange = false;
 static volatile bool     ffBattSocValid = false;
 static volatile bool     ffBattRangeValid = false;
 static volatile bool     ffBattHvValid = false;
@@ -197,6 +199,7 @@ static inline void feifanBatteryObserve(uint8_t bus, uint16_t id, uint8_t dlc,
     portENTER_CRITICAL(&ffBattMux);
     memcpy((void *)ffBattLast292, copy, 8);
     if (raw > 0u && raw <= 1023u) {
+      ffBattSocFromRange = false;
       ffBattSocTenths = raw;
       ffBattSocValid = true;
       ffBattSocBus = bus;
@@ -222,7 +225,12 @@ static inline void feifanBatteryObserve(uint8_t bus, uint16_t id, uint8_t dlc,
       ffBattLastRangeMs = nowMs;
       ++ffBattRangeFrames;
     }
-    if (!ffBattSocValid && uiSoc > 0u && uiSoc <= 100u) {
+    // Keep updating the fallback until a fresh, higher-resolution 0x292 arrives.
+    const uint32_t socAge = nowMs - ffBattLastSocMs;
+    if ((!ffBattSocValid || ffBattSocFromRange ||
+         (socAge > FF_BATT_FRESH_MS && socAge <= 0x7fffffffu)) &&
+        uiSoc > 0u && uiSoc <= 100u) {
+      ffBattSocFromRange = true;
       ffBattSocTenths = (uint16_t)(uiSoc * 10u);
       ffBattSocValid = true;
       ffBattSocBus = bus;
@@ -266,4 +274,13 @@ static inline FeifanBatterySnapshot feifanBatterySnapshot() {
   memcpy(s.last33A, (const void *)ffBattLast33A, 8);
   portEXIT_CRITICAL(&ffBattMux);
   return s;
+}
+
+// Filter a display copy only. Keep the original timestamps for diagnostics.
+static inline void feifanBatteryExpire(FeifanBatterySnapshot &s, uint32_t now) {
+  s.socValid &= (now - s.lastSocMs <= FF_BATT_FRESH_MS);
+  s.rangeValid &= (now - s.lastRangeMs <= FF_BATT_FRESH_MS);
+  s.hvValid &= (now - s.lastHvMs <= FF_BATT_FRESH_MS);
+  s.cellValid &= (now - s.lastCellMs <= FF_BATT_FRESH_MS);
+  s.odoValid &= (now - s.lastOdoMs <= FF_BATT_FRESH_MS);
 }

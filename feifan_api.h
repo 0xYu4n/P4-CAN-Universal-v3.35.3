@@ -662,9 +662,11 @@ static void httpFeifanAction() {
 }
 
 static void httpFeifanGauge() {
+  FeifanBodySnapshot b = feifanBodySnapshot();
+  FeifanBatterySnapshot bat = feifanBatterySnapshot();
   const uint32_t now = (uint32_t)millis();
-  const FeifanBodySnapshot b = feifanBodySnapshot();
-  const FeifanBatterySnapshot bat = feifanBatterySnapshot();
+  feifanBodyExpire(b, now);
+  feifanBatteryExpire(bat, now);
   PreheatRuntimeSnapshot ps = {};
   preheatRuntimeSnapshot(now, ps);
 
@@ -701,7 +703,7 @@ static void httpFeifanGauge() {
   jw.fixed("socPct", (int32_t)bat.socTenths, 1);
   jw.boolean("rangeValid", bat.rangeValid);
   jw.u32("rangeKm", bat.rangeKm);
-  jw.boolean("packTempValid", ps.packSeen);
+  jw.boolean("packTempValid", ps.avgSeen && ps.avgAgeMs <= PREHEAT_PACK_FRESH_MS);
   jw.fixed("packTempC", ps.packAvgCx10, 1);
   jw.boolean("hvValid", bat.hvValid);
   jw.fixed("packVolts", (int32_t)bat.packVoltsX100, 2);

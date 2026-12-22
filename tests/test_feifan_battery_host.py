@@ -29,6 +29,8 @@ SOURCE = r'''
 #include <cstdint>
 #include <cstring>
 #include "feifan_battery.h"
+constexpr uint8_t P4_BODY = 0;
+#include "feifan_body_state.h"
 
 static uint32_t nowMs = 100;
 static void odo(uint32_t rawM, uint8_t dlc = 4, uint8_t bus = 1) {
@@ -77,6 +79,14 @@ int main() {
   odo(90000100u);
   s = snap();
   assert(s.odometerKmX10 == 900001u);
+  // When only 0x33A is present, its second SOC must replace the first.
+  uint8_t range[8] = {100};
+  range[6] = 60;
+  feifanBatteryObserve(1, FF_BATT_ID_RANGE, 8, range, nowMs);
+  range[6] = 59;
+  feifanBatteryObserve(1, FF_BATT_ID_RANGE, 8, range, ++nowMs);
+  assert(snap().socTenths == 590 && snap().lastSocMs == nowMs);
+
   // SOC path untouched by the odometer filter.
   uint8_t soc[8] = {};
   soc[3] = (uint8_t)((500u & 3u) << 6);
@@ -84,6 +94,39 @@ int main() {
   feifanBatteryObserve(1, FF_BATT_ID_SOC, 8, soc, nowMs);
   s = snap();
   assert(s.socValid && s.socTenths == 500);
+  // A fresh 0x292 wins. Fallback resumes after timeout and yields on recovery.
+  feifanBatteryObserve(1, FF_BATT_ID_RANGE, 8, range, nowMs + 5000u);
+  assert(snap().socTenths == 500);
+  feifanBatteryObserve(1, FF_BATT_ID_RANGE, 8, range, nowMs + 5001u);
+  assert(snap().socTenths == 590);
+  feifanBatteryObserve(1, FF_BATT_ID_SOC, 8, soc, nowMs + 6000u);
+  s = snap();
+  feifanBatteryExpire(s, nowMs + 10500u);
+  assert(s.socValid && s.socTenths == 500 && !s.rangeValid);
+  feifanBatteryExpire(s, nowMs + 11001u);
+  assert(!s.socValid && snap().socValid);
+
+  uint8_t doors[8] = {0x22,0,0,0,0,0,0,2};
+  uint8_t frunk[8] = {2u << 3};
+  const uint32_t stamp = UINT32_MAX - 100u;
+  feifanBodyObserve(0, 0x102, 8, doors, stamp);
+  assert(!feifanBodyAllClosed(feifanBodySnapshot()));
+  feifanBodyObserve(0, 0x103, 8, doors, stamp);
+  feifanBodyObserve(0, 0x2E1, 8, frunk, stamp);
+  feifanBodyObserve(0, 0x25D, 8, doors, stamp);
+  auto body = feifanBodySnapshot();
+  feifanBodyExpire(body, 50);
+  assert(feifanBodyAllClosed(body));
+  doors[0] = 0x20; // unknown is not closed
+  feifanBodyObserve(0, 0x102, 8, doors, 51);
+  assert(!feifanBodyAllClosed(feifanBodySnapshot()));
+  doors[0] = 0x21;
+  feifanBodyObserve(0, 0x102, 8, doors, 1000);
+  body = feifanBodySnapshot();
+  feifanBodyExpire(body, 5000);
+  assert(body.flOpen && !body.valid103 && !body.valid2E1 && !body.valid25D);
+  feifanBodyExpire(body, 6001);
+  assert(!body.flOpen && !body.valid102 && feifanBodySnapshot().flOpen);
   return 0;
 }
 '''

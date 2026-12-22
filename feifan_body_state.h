@@ -20,6 +20,7 @@ struct FeifanBodySnapshot {
   uint32_t last102Ms, last103Ms, last2E1Ms, last25DMs, last3F5Ms, last129Ms;
   bool flOpen, frOpen, rlOpen, rrOpen;
   bool frunkOpen, trunkOpen, chargePortOpen;
+  bool leftClosed, rightClosed, frunkClosed; // Only latch code 2 confirms closure.
   bool mirrorsFolded;
   uint8_t mirrorFoldRaw;
   bool lowBeamOn, highBeamOn, frontFogOn, hazardOn;
@@ -48,6 +49,7 @@ static inline void feifanBodyObserve(uint8_t bus, uint16_t id, uint8_t dlc,
       portENTER_CRITICAL(&ffBodyMux);
       ffBodyState.valid102 = true;
       ffBodyState.last102Ms = stamp;
+      ffBodyState.leftClosed = fl == 2u && rl == 2u;
       ffBodyState.flOpen = ffLatchIsOpen(fl);
       ffBodyState.rlOpen = ffLatchIsOpen(rl);
       ffBodyState.mirrorFoldRaw = fold;
@@ -62,6 +64,7 @@ static inline void feifanBodyObserve(uint8_t bus, uint16_t id, uint8_t dlc,
       portENTER_CRITICAL(&ffBodyMux);
       ffBodyState.valid103 = true;
       ffBodyState.last103Ms = stamp;
+      ffBodyState.rightClosed = fr == 2u && rr == 2u && tr == 2u;
       ffBodyState.frOpen = ffLatchIsOpen(fr);
       ffBodyState.rrOpen = ffLatchIsOpen(rr);
       ffBodyState.trunkOpen = ffLatchIsOpen(tr);
@@ -104,6 +107,7 @@ static inline void feifanBodyObserve(uint8_t bus, uint16_t id, uint8_t dlc,
     portENTER_CRITICAL(&ffBodyMux);
     ffBodyState.valid2E1 = true;
     ffBodyState.last2E1Ms = stamp;
+    ffBodyState.frunkClosed = frk == 2u;
     ffBodyState.frunkOpen = ffLatchIsOpen(frk);
     portEXIT_CRITICAL(&ffBodyMux);
     return;
@@ -128,4 +132,30 @@ static inline FeifanBodySnapshot feifanBodySnapshot() {
   const FeifanBodySnapshot snap = ffBodyState;
   portEXIT_CRITICAL(&ffBodyMux);
   return snap;
+}
+
+// Only filter the web snapshot. Lighting consumes the unmodified raw snapshot.
+static inline void feifanBodyExpire(FeifanBodySnapshot &s, uint32_t now) {
+  constexpr uint32_t freshMs = 5000u;
+  if (!s.valid102 || now - s.last102Ms > freshMs)
+    s.valid102 = s.flOpen = s.rlOpen = s.mirrorsFolded = false;
+  if (!s.valid103 || now - s.last103Ms > freshMs)
+    s.valid103 = s.frOpen = s.rrOpen = s.trunkOpen = false;
+  if (!s.valid2E1 || now - s.last2E1Ms > freshMs)
+    s.valid2E1 = s.frunkOpen = false;
+  if (!s.valid25D || now - s.last25DMs > freshMs)
+    s.valid25D = s.chargePortOpen = false;
+  if (!s.valid3F5 || now - s.last3F5Ms > freshMs) {
+    s.valid3F5 = s.lowBeamOn = s.highBeamOn = s.frontFogOn = false;
+    s.hazardOn = s.turnLeftOn = s.turnRightOn = false;
+  }
+  if (!s.valid129 || now - s.last129Ms > freshMs) {
+    s.valid129 = false;
+    s.steeringDeciDeg = 0;
+  }
+}
+
+static inline bool feifanBodyAllClosed(const FeifanBodySnapshot &s) {
+  return s.valid102 && s.valid103 && s.valid2E1 && s.valid25D &&
+         s.leftClosed && s.rightClosed && s.frunkClosed && !s.chargePortOpen;
 }

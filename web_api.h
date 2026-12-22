@@ -6748,7 +6748,11 @@ static String homeFastSnapshotToJson() {
   jw.endObject();
   // 电池卡：BMS 只读解析结果（0x292 SOCave / 0x33A UI_Range）。
   {
-    const FeifanBatterySnapshot batt = feifanBatterySnapshot();
+    FeifanBatterySnapshot batt = feifanBatterySnapshot();
+    const uint32_t sampled = (uint32_t)millis();
+    const uint32_t socAge = batt.socValid ? sampled - batt.lastSocMs : 999999u;
+    const uint32_t rangeAge = batt.rangeValid ? sampled - batt.lastRangeMs : 999999u;
+    feifanBatteryExpire(batt, sampled);
     char hex292[17] = {};
     char hex33A[17] = {};
     for (uint8_t i = 0; i < 8; ++i) {
@@ -6766,8 +6770,8 @@ static String homeFastSnapshotToJson() {
     jw.u32("rangeBus", batt.rangeBus == 0xFFu ? 9U : batt.rangeBus);
     jw.u32("socFrames", batt.socFrames);
     jw.u32("rangeFrames", batt.rangeFrames);
-    jw.u32("socAgeMs", batt.socValid ? (now - batt.lastSocMs) : 999999UL);
-    jw.u32("rangeAgeMs", batt.rangeValid ? (now - batt.lastRangeMs) : 999999UL);
+    jw.u32("socAgeMs", socAge);
+    jw.u32("rangeAgeMs", rangeAge);
     jw.string("hex292", hex292);
     jw.string("hex33A", hex33A);
     // 电池温度：直接取 preheat 已经解析好的包平均（0x332 mux0 BMS_thermistorTAvg），
@@ -6775,7 +6779,7 @@ static String homeFastSnapshotToJson() {
     {
       PreheatRuntimeSnapshot ps = {};
       preheatRuntimeSnapshot((uint32_t)millis(), ps);
-      jw.boolean("packValid", ps.packSeen);
+      jw.boolean("packValid", ps.avgSeen && ps.avgAgeMs <= PREHEAT_PACK_FRESH_MS);
       jw.fixed("packTempC", ps.packAvgCx10, 1);
     }
     jw.boolean("hvValid", batt.hvValid);
@@ -6793,8 +6797,10 @@ static String homeFastSnapshotToJson() {
     jw.endObject();
   }
   {
-    const FeifanBodySnapshot fb = feifanBodySnapshot();
+    FeifanBodySnapshot fb = feifanBodySnapshot();
+    feifanBodyExpire(fb, (uint32_t)millis());
     jw.beginObject("body");
+    jw.boolean("allClosed", feifanBodyAllClosed(fb));
     jw.boolean("valid102", fb.valid102);
     jw.boolean("valid103", fb.valid103);
     jw.boolean("valid2E1", fb.valid2E1);
