@@ -4176,6 +4176,26 @@ static void httpProfileSelect() {
   restartP4CanSafely();
 }
 
+// Do not publish the feature snapshot until both settings have been saved.
+static bool httpSaveFeatureRestore(const FeatureCfgSnapshot &prev,
+                                   const FeatureCfgSnapshot &next,
+                                   bool writeService) {
+  if (!featureCfgPersistCandidate(next)) {
+    server.send(500, "application/json", R"({"ok":false,"error":"Settings could not be saved"})");
+    return false;
+  }
+  if (writeService && !serviceSettingsSetRestore(next.restore)) {
+    if (!featureCfgPersistCandidate(prev)) {
+      server.send(500, "application/json", R"({"ok":false,"error":"feature-rollback-failed"})");
+    } else {
+      server.send(503, "application/json", R"({"ok":false,"error":"restore-echo-not-persisted"})");
+    }
+    return false;
+  }
+  featureCfgRuntimeRestore(next);
+  return true;
+}
+
 static void httpFeatureBanned() {
   bool enabled;
   if (!httpBoolArg("enabled", enabled)) {
@@ -4183,19 +4203,12 @@ static void httpFeatureBanned() {
     return;
   }
   lightingEapOverrideClear();  // 直接改底层开关：先结束本次临时 EAP 覆盖
-  FeatureCfgSnapshot next = featureCfgRuntimeSnapshot();
+  const FeatureCfgSnapshot prev = featureCfgRuntimeSnapshot();
+  FeatureCfgSnapshot next = prev;
   next.banned = enabled;
   if (!enabled) next.restore = false;
-  if (!featureCfgPersistCandidate(next)) {
-    server.send(500, "application/json", "{\"ok\":false,\"error\":\"Settings could not be saved\"}");
-    return;
-  }
-  featureCfgRuntimeRestore(next);
-  // Banned Car off must also disarm the online 0x331 echo path.
-  if (!enabled) {
-    (void)serviceSettingsSetRestore(false);
-    feifanEapNrApplySessionState(false, millis());
-  }
+  if (!httpSaveFeatureRestore(prev, next, !enabled)) return;
+  if (!enabled) feifanEapNrApplySessionState(false, millis());
   server.send(200, "application/json", v3FeaturePolicyJson());
 }
 
@@ -4210,19 +4223,10 @@ static void httpFeatureTlsscRestore() {
     server.send(409, "application/json", "{\"ok\":false,\"error\":\"restore not allowed until Banned Car is on\"}");
     return;
   }
-  FeatureCfgSnapshot next = featureCfgRuntimeSnapshot();
+  const FeatureCfgSnapshot prev = featureCfgRuntimeSnapshot();
+  FeatureCfgSnapshot next = prev;
   next.restore = enabled;
-  if (!featureCfgPersistCandidate(next)) {
-    server.send(500, "application/json", "{\"ok\":false,\"error\":\"Settings could not be saved\"}");
-    return;
-  }
-  featureCfgRuntimeRestore(next);
-  // Upstream semantics: the switch owns chinaRestore (service_settings.h), which is
-  // the only flag that actually drives the live 0x331 read-modify-resend echo.
-  if (!serviceSettingsSetRestore(enabled)) {
-    server.send(503, "application/json", "{\"ok\":false,\"error\":\"restore-echo-not-persisted\"}");
-    return;
-  }
+  if (!httpSaveFeatureRestore(prev, next, true)) return;
   if (!enabled) feifanEapNrApplySessionState(false, millis());
   server.send(200, "application/json", v3FeaturePolicyJson());
 }
