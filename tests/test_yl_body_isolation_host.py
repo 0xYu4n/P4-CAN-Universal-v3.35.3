@@ -9,7 +9,8 @@ functions='\n'.join(source_block(s[s.rfind(n):],n) for n in ('static void p4CanS
 ino=(ROOT/(ROOT.name+'.ino')).read_text()
 a=ino.index('  nativeAReady = p4CanOnline[p4CanBusA()];')
 b=ino.index('  canTwaiResetErrorAlertWindow();',a)
-boot='static void bootDecision(){\n'+ino[a:b]+'\n}\n'
+bootB=next(line for line in ino.splitlines() if line.startswith('  twaiReady = canBReady'))
+boot='static void bootDecision(){\nconst bool canBReady=p4CanOnline[p4CanBusB()];\n'+bootB+'\n'+ino[a:b]+'\n}\n'
 a=s.index('      bool bothFresh = ');b=s.index('\n\n',a)
 traffic='static void traffic(bool aFresh,bool bFresh,bool extraFresh,bool &all,bool &any){\n'+s[a:b]+'\nall=bothFresh;any=anyFresh;}\n'
 prelude=r'''
@@ -17,6 +18,11 @@ prelude=r'''
 #include <cstdint>
 #include <cstdio>
 #include "driver/twai.h"
+#include "can_task_diagnostics_pure.h"
+static bool nativeARxOverflowMux=false;
+static void portENTER_CRITICAL(bool *m){assert(!*m);*m=true;}
+static void portEXIT_CRITICAL(bool *m){assert(*m);*m=false;}
+static uint32_t alerts=TWAI_ALERT_BUS_ERROR, missed=0, overrun=0;
 static bool yl=true,maintenance=false,nativeAReady=true,twaiReady=true,allCanReady=true;
 static bool p4CanOnline[3]={true,true,true},p4CanExtraFresh=true;
 static FakeController hw[3]={{0,TWAI_STATE_RUNNING,0,false,{}},{1,TWAI_STATE_RUNNING,1,false,{}},{2,TWAI_STATE_RUNNING,0,false,{}}};
@@ -24,7 +30,7 @@ static twai_handle_t p4CanHandles[3]={&hw[0],&hw[1],&hw[2]};
 static unsigned p4CanBusOffCount[3]={},p4CanRecoveries[3]={},p4CanRecoveryFailures[3]={};
 static uint8_t nativeALastControllerState=TWAI_STATE_RUNNING,nativeAState=0;
 static uint32_t nativeALastControllerStateMs=0,nativeARxOverflowCount=0,nativeARxOverflowLastMs=0,nativeATxFailConsecutive=0;
-static struct {uint32_t controllerOverrunObservations;} canARxDiagnostics;
+static CanARxDiagnosticsPure canARxDiagnostics{};
 static unsigned invalidateA=0,invalidateAll=0,restarts=0,reboots=0,recoveryCalls=0,startCalls=0,statusCalls=0,diagRecoveries=0;
 static bool statusFail=false,recoveryFail=false,startFail=false,initAOk=true,initExtraOk=true;
 static int lastRecovery=-1,lastStart=-1,lastReinstall=-1;
@@ -42,14 +48,13 @@ static void restartP4CanSafely(){++reboots;}
 static void invalidateCanTxStateForCanARecovery(){++invalidateA;}
 static void invalidateCanTxStateForFullRecovery(){++invalidateAll;}
 static void canATraceFreezeBusOff(uint32_t,uint8_t,uint32_t){}
-static void canARxDiagnosticsObserveOverflowPure(decltype(canARxDiagnostics)&,uint32_t,int,bool,bool){}
 constexpr int CAN_SUP_HARD_STALE=1,CAN_REC_NATIVE_A_REINIT_FAIL=2;
 static void requestCanSubsystemRestart(int,int){++restarts;}
 #define P4_CAN_DIAG_ALERTS(...) ((void)0)
 #define P4_CAN_DIAG_RECOVERY(...) (++diagRecoveries)
 static void p4CanPublishStatus(uint8_t,const twai_status_info_t&){}
-static esp_err_t twai_read_alerts_v2(twai_handle_t,uint32_t*a,TickType_t){*a=TWAI_ALERT_BUS_ERROR;return ESP_OK;}
-esp_err_t twai_get_status_info_v2(twai_handle_t h,twai_status_info_t*out){++statusCalls;if(statusFail)return ESP_FAIL;out->state=h->state;return ESP_OK;}
+static esp_err_t twai_read_alerts_v2(twai_handle_t,uint32_t*a,TickType_t){*a=alerts;return ESP_OK;}
+esp_err_t twai_get_status_info_v2(twai_handle_t h,twai_status_info_t*out){++statusCalls;if(statusFail)return ESP_FAIL;out->state=h->state;out->rx_missed_count=missed;out->rx_overrun_count=overrun;return ESP_OK;}
 esp_err_t twai_start_v2(twai_handle_t h){++startCalls;lastStart=h->id;if(startFail)return ESP_FAIL;h->state=TWAI_STATE_RUNNING;return ESP_OK;}
 static esp_err_t twai_initiate_recovery_v2(twai_handle_t h){++recoveryCalls;lastRecovery=h->id;if(recoveryFail)return ESP_FAIL;h->state=TWAI_STATE_RECOVERING;return ESP_OK;}
 '''
@@ -61,7 +66,11 @@ static void reset(){
  for(unsigned b=0;b<3;b++){p4CanHandles[b]=&hw[b];p4CanOnline[b]=true;hw[b].state=TWAI_STATE_RUNNING;p4CanBusOffCount[b]=p4CanRecoveries[b]=p4CanRecoveryFailures[b]=0;}
 }
 int main(){
- (void)activeProfileIsYl();
+ reset();alerts=TWAI_ALERT_RX_QUEUE_FULL;missed=UINT32_MAX;overrun=1;
+ p4CanServiceNativeStatus(p4CanBusA(),true);
+ assert(!nativeARxOverflowMux && nativeARxOverflowCount==UINT32_MAX && nativeARxOverflowLastMs==nowMs);
+ assert(canARxDiagnostics.queueOverflowObservations==1);
+ alerts=TWAI_ALERT_BUS_ERROR;missed=overrun=0;
  // Additional BODY BUS_OFF never invalidates VEHICLE/PARTY or asks full reset.
  reset();hw[1].state=TWAI_STATE_BUS_OFF;p4CanServiceNativeStatus(1,false);
  assert(invalidateAll==0&&invalidateA==0&&restarts==0);
@@ -116,5 +125,5 @@ int main(){
 '''
 with tempfile.TemporaryDirectory() as d:
  p=Path(d);src=p/'main.cpp';src.write_text('#include <initializer_list>\n'+prelude+functions+boot+traffic+main)
- subprocess.run([os.environ.get('CXX','/usr/bin/g++'),'-std=c++17','-Wall','-Wextra','-Werror','-I'+str(ROOT/'tests'),str(src),'-o',str(p/'run')],check=True)
+ subprocess.run([os.environ.get('CXX','/usr/bin/g++'),'-std=c++17','-Wall','-Wextra','-Werror','-I'+str(ROOT/'tests'),'-I'+str(ROOT),str(src),'-o',str(p/'run')],check=True)
  subprocess.run([str(p/'run')],check=True)
