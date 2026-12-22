@@ -158,7 +158,7 @@ static volatile uint8_t canTxFreshMaskFast = 0;
 static void nativeARxOverflowObserve(uint32_t now, uint8_t flags) {
   __atomic_fetch_add(&canUsbNativeAOverflowTotal, 1U, __ATOMIC_RELAXED);
   portENTER_CRITICAL(&nativeARxOverflowMux);
-  nativeARxOverflowCount++;
+  if (nativeARxOverflowCount != UINT32_MAX) nativeARxOverflowCount++;
   nativeARxOverflowLastMs = now;
   nativeARxOverflowLastFlags = flags;
   portEXIT_CRITICAL(&nativeARxOverflowMux);

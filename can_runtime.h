@@ -415,11 +415,15 @@ static void p4CanServiceNativeStatus(uint8_t bus, bool routeA) {
     nativeALastControllerState = (uint8_t)st.state;
     nativeALastControllerStateMs = millis();
     // Overflow telemetry is a controller counter, never an emulated register.
-    nativeARxOverflowCount = st.rx_missed_count + st.rx_overrun_count;
+    const bool queueFull = (alerts & TWAI_ALERT_RX_QUEUE_FULL) != 0;
+    const uint32_t sampledMs = nativeALastControllerStateMs;
+    portENTER_CRITICAL(&nativeARxOverflowMux);
+    nativeARxOverflowCount = canRxOverflowTotalPure(st.rx_missed_count, st.rx_overrun_count);
+    if (queueFull) nativeARxOverflowLastMs = sampledMs;
+    portEXIT_CRITICAL(&nativeARxOverflowMux);
     canARxDiagnostics.controllerOverrunObservations = st.rx_overrun_count;
-    if (alerts & TWAI_ALERT_RX_QUEUE_FULL) {
-      nativeARxOverflowLastMs = millis();
-      canARxDiagnosticsObserveOverflowPure(canARxDiagnostics, millis(), 0, true, false);
+    if (queueFull) {
+      canARxDiagnosticsObserveOverflowPure(canARxDiagnostics, sampledMs, 0, true, false);
     }
   }
   if (st.state == TWAI_STATE_BUS_OFF) {
@@ -465,7 +469,7 @@ static void canTaskNativeA(void* arg) {
   canTaskDiagnosticsResetPure(canTaskNativeADiagnostics);
   for (;;) {
     const uint32_t loopStartMs = (uint32_t)millis();
-    canTaskNativeAHeartbeatMs = loopStartMs;
+    canTaskNativeAHeartbeatMs = canTaskHeartbeatStampPure(loopStartMs);
     canTaskDiagnosticsHeartbeatPure(canTaskNativeADiagnostics, loopStartMs,
                                     (uint32_t)micros());
     if (canTasksStopping || canMaintenanceActive()) {
@@ -654,7 +658,7 @@ static void canTaskTwai(void* arg) {
   canTaskDiagnosticsResetPure(canTaskTwaiDiagnostics);
   for (;;) {
     const uint32_t loopStartMs = (uint32_t)millis();
-    canTaskTwaiHeartbeatMs = loopStartMs;
+    canTaskTwaiHeartbeatMs = canTaskHeartbeatStampPure(loopStartMs);
     canTaskDiagnosticsHeartbeatPure(canTaskTwaiDiagnostics, loopStartMs,
                                     (uint32_t)micros());
     if (canTasksStopping || canMaintenanceActive()) {
@@ -746,7 +750,7 @@ static void canTaskTwai(void* arg) {
       if(!f.extd && !f.rtr) awayParkObserveTwai(f, stockRxMs);
       // Keep the supervisor heartbeat alive even under sustained CAN B traffic.
       const uint32_t frameNow = (uint32_t)millis();
-      canTaskTwaiHeartbeatMs = frameNow;
+      canTaskTwaiHeartbeatMs = canTaskHeartbeatStampPure(frameNow);
       canTaskDiagnosticsPulsePure(canTaskTwaiDiagnostics, frameNow);
       const uint32_t previousCanBFrameMs = lastCanBFrameMs;
       if (previousCanBFrameMs != 0) {

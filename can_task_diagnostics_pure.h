@@ -76,6 +76,16 @@ static inline uint32_t canTaskTimestampAgeMsPure(uint32_t nowMs,
   return elapsed <= 0x7FFFFFFFu ? elapsed : 0u;
 }
 
+// Zero is reserved for "task has not published yet". At millis rollover,
+// round that one sample forward by 1 ms. The age helper accepts a future tick.
+static inline uint32_t canTaskHeartbeatStampPure(uint32_t nowMs) {
+  return nowMs == 0u ? 1u : nowMs;
+}
+
+static inline uint32_t canRxOverflowTotalPure(uint32_t missed, uint32_t overrun) {
+  return missed > UINT32_MAX - overrun ? UINT32_MAX : missed + overrun;
+}
+
 static inline bool canTaskHeartbeatTimedOutPure(uint32_t nowMs,
                                                 uint32_t heartbeatMs,
                                                 uint32_t timeoutMs) {
@@ -101,7 +111,7 @@ static inline void canTaskDiagnosticsHeartbeatPure(
     const uint32_t gap = nowMs - d.lastHeartbeatMs;
     if (gap > d.maxHeartbeatGapMs) d.maxHeartbeatGapMs = gap;
   }
-  d.heartbeatCount++;
+  if (d.heartbeatCount != UINT32_MAX) d.heartbeatCount++;
   d.lastHeartbeatMs = nowMs;
   d.loopStartedUs = nowUs;
   d.stage = CAN_TASK_STAGE_START;
@@ -114,7 +124,7 @@ static inline void canTaskDiagnosticsPulsePure(
     const uint32_t gap = nowMs - d.lastHeartbeatMs;
     if (gap > d.maxHeartbeatGapMs) d.maxHeartbeatGapMs = gap;
   }
-  d.heartbeatCount++;
+  if (d.heartbeatCount != UINT32_MAX) d.heartbeatCount++;
   d.lastHeartbeatMs = nowMs;
 }
 
