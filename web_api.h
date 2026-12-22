@@ -2233,29 +2233,44 @@ static bool wifiApConfigValid(const String &ssid, const String &password, String
   return true;
 }
 
-static void wifiApLoadConfig(String &ssid, String &password) {
+// Keep the pair in a single NVS value so an interrupted save cannot mix
+// a new SSID with the old password. Legacy keys are read until the first save.
+struct WifiApCredentials {
+  char ssid[33];
+  char password[64];
+};
+
+static bool wifiApLoadConfig(String &ssid, String &password) {
   wifiApBuildDefaultSsid(ssid);
   password = "12345678";
-  Preferences p;
-  if (p.begin("wifiap", true)) {
-    const String storedSsid = p.getString("ssid", "");
-    const String storedPass = p.getString("pass", "");
-    p.end();
-    String ignored;
-    if (wifiApConfigValid(storedSsid, storedPass, &ignored)) {
-      ssid = storedSsid;
-      password = storedPass;
-    }
+  WifiApCredentials saved = {};
+  bool found = false;
+  if (!nvsCheckedReadBlob("wifiap", "pair1", &saved, sizeof(saved), found)) return false;
+  if (!found) {
+    nvs_handle_t h;
+    const esp_err_t opened = nvs_open("wifiap", NVS_READONLY, &h);
+    if (opened == ESP_ERR_NVS_NOT_FOUND) return true;
+    if (opened != ESP_OK) return false;
+    size_t ssidSize = sizeof(saved.ssid), passSize = sizeof(saved.password);
+    const esp_err_t a = nvs_get_str(h, "ssid", saved.ssid, &ssidSize);
+    const esp_err_t b = nvs_get_str(h, "pass", saved.password, &passSize);
+    nvs_close(h);
+    if (a == ESP_ERR_NVS_NOT_FOUND && b == ESP_ERR_NVS_NOT_FOUND) return true;
+    if (a != ESP_OK || b != ESP_OK) return false;
   }
+  if (saved.ssid[32] || saved.password[63] ||
+      !wifiApConfigValid(saved.ssid, saved.password)) return false;
+  ssid = saved.ssid;
+  password = saved.password;
+  return true;
 }
 
 static bool wifiApPersistConfig(const String &ssid, const String &password) {
-  Preferences p;
-  if (!p.begin("wifiap", false)) return false;
-  const size_t a = P4_CAN_DIAG_NVS_WRITE(5, p.putString("ssid", ssid));
-  const size_t b = P4_CAN_DIAG_NVS_WRITE(5, p.putString("pass", password));
-  p.end();
-  return a > 0 && b > 0;
+  if (!wifiApConfigValid(ssid, password)) return false;
+  WifiApCredentials saved = {};
+  memcpy(saved.ssid, ssid.c_str(), ssid.length());
+  memcpy(saved.password, password.c_str(), password.length());
+  return nvsCheckedWriteBlob("wifiap", "pair1", &saved, sizeof(saved));
 }
 
 static bool wifiApStartOnce(const String &ssid, const String &password) {
@@ -2441,10 +2456,11 @@ static void httpWifiApply() {
   // A blank password field means preserve the currently configured password.
   // The saved password is never returned by /api/wifi/status.
   if (password.length() == 0) {
-    password = wifiApActivePassword;
-    if (!password.length()) {
-      String currentSsid;
-      wifiApLoadConfig(currentSsid, password);
+    // The active AP may be the fail-safe hotspot after a transient error.
+    String currentSsid;
+    if (!wifiApLoadConfig(currentSsid, password)) {
+      server.send(500, "application/json", R"({"ok":false,"error":"NVS read failed"})");
+      return;
     }
   }
   String err;
