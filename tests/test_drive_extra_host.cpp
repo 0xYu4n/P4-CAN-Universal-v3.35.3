@@ -25,6 +25,8 @@ uint32_t lastDASStatusMillis = 1000, gear118Ms = 1000;
 struct { bool vehicleSpeedValid = true; uint32_t lastVehicleSpeedMs = 1000; uint16_t vehicleSpeedRaw = 1000; } nagCtx;
 struct { uint8_t pendingDir = 0; } blinkerTxRequestState;
 struct FeifanBodySnapshot {
+  bool valid102=false,valid103=false,flOpen=false,frOpen=false,rlOpen=false,rrOpen=false;
+  uint32_t last102Ms=0,last103Ms=0;
   bool valid129 = false;
   uint32_t last129Ms = 0;
   int16_t steeringDeciDeg = 0;

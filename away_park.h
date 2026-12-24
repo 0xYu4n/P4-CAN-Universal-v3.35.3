@@ -1,5 +1,7 @@
 #pragma once
+#ifdef ARDUINO
 #include <Arduino.h>
+#endif
 #include <stdint.h>
 #include <string.h>
 
@@ -9,22 +11,15 @@
 // ─────────────────────────────────────────────────────────────
 // 离车泊入（实验）· Away-Park (Experimental)
 //
-// 逆向并安全对齐自 P4CAN C5/C6 离车泊入测试版（限单踏板模式）：
-//   1) 车内扣好安全带、挂 D 挡、选好车位、轻踩电门解除电子手刹；
-//   2) 打开总开关（120s 自动关闭倒计时），持续缓存并重放 0x30A/0x3A1/0x3C2
-//      以维持下车关门期间的主驾在位/关门状态；
-//   3) 手机点击「开始泊车」发送 0x293 (req=12 / activeDirection) + 4-bit counter + CRC；
-//      点击「中止」发送 0x293 (req=7)；泊入挂 P 挡后自动清除状态以便锁车。
-// ─────────────────────────────────────────────────────────────
+// 仅限台架诊断。模块可模拟座椅和车门状态，发送成功无法确认车已接管或停稳。
+// 120 秒从开启时计时。中止不受开始条件限制。
+#include "away_park_gate_pure.h"
 
 static constexpr uint16_t AWAY_PARK_ID_293 = 0x293u;
 static constexpr uint16_t AWAY_PARK_ID_30A = 0x30Au;
 static constexpr uint16_t AWAY_PARK_ID_3A1 = 0x3A1u;
 static constexpr uint16_t AWAY_PARK_ID_3C2 = 0x3C2u;
 
-static constexpr uint32_t AWAY_PARK_ENABLE_TIMEOUT_MS = 120000u;
-static constexpr uint32_t AWAY_PARK_STOCK_FRESH_MS = 500u;
-static constexpr uint32_t AWAY_PARK_DAS_FRESH_MS = 800u;
 static constexpr uint32_t AWAY_PARK_SIM_PERIOD_MS = 100u;
 static constexpr uint8_t AWAY_PARK_TX_RETRY_MAX = 12u;
 static constexpr uint8_t AWAY_PARK_REQ_START = 12u;
@@ -55,7 +50,7 @@ static uint32_t awayParkTxOk = 0u;
 static uint32_t awayParkTxFail = 0u;
 static int32_t awayParkLastTxErr = 0;
 
-// 0x293 stock templates per bus index (0=BODY, 1=CHASSIS, 2=PARTY)
+// 0x293 stock templates per bus index (0=BODY on A, 1=CAN B)
 static bool awayPark293Valid[2] = {false, false};
 static uint8_t awayPark293Raw[2][8] = {};
 static uint32_t awayPark293Ms[2] = {0u, 0u};
@@ -147,6 +142,8 @@ static inline void awayParkObserveFrame(uint8_t bus, uint32_t id, uint8_t dlc, c
   if (!data || dlc != 8u || !awayParkSupported()) return;
   const uint32_t ts = nowMs ? nowMs : 1u;
   if (id == AWAY_PARK_ID_293) {
+    // Never transfer an unrelated extra-bus template to BODY.
+    if ((bus != P4_BODY && bus != p4CanBusB()) || data[7] != ui293ChecksumPure(data)) return;
     const uint8_t idx = (bus == p4CanBusB()) ? 1u : 0u;
     const uint8_t req = (uint8_t)((data[3] >> 4) & 0x0Fu);
     const uint8_t slot = (uint8_t)(data[2] & 0x03u);
@@ -156,7 +153,7 @@ static inline void awayParkObserveFrame(uint8_t bus, uint32_t id, uint8_t dlc, c
     awayPark293Ms[idx] = ts;
     awayParkStockBus = bus;
     awayParkStockReq = req;
-    if (req >= 1u && req <= 4u) awayParkActiveDirection = req;
+    awayParkActiveDirection = (req >= 1u && req <= 4u) ? req : 0u;
     awayParkSlotType = slot;
     awayParkSlotMs = ts;
     if (awayParkSlotRx != UINT32_MAX) ++awayParkSlotRx;
@@ -208,11 +205,41 @@ static inline void awayParkObserveTwai(const twai_message_t &f, uint32_t nowMs) 
   awayParkObserveFrame(p4CanBusB(), f.identifier, f.data_length_code, f.data, nowMs);
 }
 
+static AwayParkGate awayParkGateSnapshot(uint8_t &dasState) {
+  AwayParkGate g = {};
+  g.supported = awayParkSupported();
+  g.masterOff = p4MasterKill;
+  g.passive = canUsbPassive();
+  g.hold = canTxAdministrativeHold;
+  portENTER_CRITICAL(&stateMux);
+  g.parked = gateParked || gear118Raw == TESLA_GEAR_P;
+  g.gearMs = gear118Ms;
+  g.dasValid = dasAutopilotStateValid;
+  g.dasMs = lastDASStatusMillis;
+  dasState = dasAutopilotState4;
+  portEXIT_CRITICAL(&stateMux);
+  portENTER_CRITICAL(&awayParkMux);
+  g.enabled = awayParkEnabled;
+  g.armed = awayParkPhase == AWAY_PARK_ARMED;
+  g.enabledAt = awayParkEnabledAtMs;
+  g.slotMs = awayParkSlotMs;
+  g.slotType = awayParkSlotType;
+  const bool useB = awayPark293Valid[1] && (!awayPark293Valid[0] ||
+      (int32_t)(awayPark293Ms[1] - awayPark293Ms[0]) >= 0);
+  g.stockMs = useB ? awayPark293Ms[1] : (awayPark293Valid[0] ? awayPark293Ms[0] : 0u);
+  portEXIT_CRITICAL(&awayParkMux);
+  return g;
+}
+
 static inline bool awayParkSetEnabled(bool enabled) {
-  if (enabled && (!awayParkSupported() || p4MasterKill)) return false;
+  if (enabled && (!awayParkSupported() || p4MasterKill || canTxAdministrativeHold || canUsbPassive())) return false;
   const uint32_t now = (uint32_t)millis();
   const uint32_t ts = now ? now : 1u;
   portENTER_CRITICAL(&awayParkMux);
+  if (enabled && awayParkEnabled) {
+    portEXIT_CRITICAL(&awayParkMux);
+    return true;  // Repeated HTTP requests cannot restart the timer or re-arm.
+  }
   if (enabled) {
     awayParkEnabled = true;
     awayParkEnabledAtMs = ts;
@@ -245,7 +272,7 @@ static inline bool awayParkSend293Command(uint8_t req, const char *&errText) {
   bool templateFound = false;
 
   portENTER_CRITICAL(&awayParkMux);
-  activeDir = awayParkActiveDirection;
+
   const bool bFresh = awayPark293Valid[1] && awayPark293Ms[1] != 0u &&
       (uint32_t)(now - awayPark293Ms[1]) <= AWAY_PARK_STOCK_FRESH_MS;
   const bool aFresh = awayPark293Valid[0] && awayPark293Ms[0] != 0u &&
@@ -265,6 +292,8 @@ static inline bool awayParkSend293Command(uint8_t req, const char *&errText) {
     errText = "no fresh 0x293";
     return false;
   }
+  // Use only a direction carried by this same fresh template.
+  activeDir = (uint8_t)(buf[3] >> 4);
   if (!awayParkBuild293Pure(buf, req, activeDir)) {
     errText = "invalid request";
     return false;
@@ -296,17 +325,16 @@ static inline bool awayParkSend293Command(uint8_t req, const char *&errText) {
 }
 
 static inline bool awayParkBegin(const char *&errText) {
-  portENTER_CRITICAL(&awayParkMux);
-  const bool en = awayParkEnabled;
-  portEXIT_CRITICAL(&awayParkMux);
-  if (!en) {
-    errText = "away-park disabled";
+  uint8_t state;
+  const AwayParkGate gate = awayParkGateSnapshot(state);
+  if (const char *reason = gate.beginBlock((uint32_t)millis())) {
+    errText = reason;
     return false;
   }
   if (!awayParkSend293Command(AWAY_PARK_REQ_START, errText)) return false;
   portENTER_CRITICAL(&awayParkMux);
   awayParkBeginCount++;
-  awayParkPhase = AWAY_PARK_BEGIN;
+  if (awayParkEnabled && awayParkPhase == AWAY_PARK_ARMED) awayParkPhase = AWAY_PARK_BEGIN;
   portEXIT_CRITICAL(&awayParkMux);
   return true;
 }
@@ -400,12 +428,19 @@ static inline uint32_t seatOccHoldDelayRemainingMs(uint32_t nowMs, bool &waiting
   return driverMonitoringDelayRemainingMsPure(dly, apActive, enteredMs, nowMs);
 }
 
+// Do not mask real door and seat changes while parked or after loss of gear data.
+static bool awayParkOccupancyAllowed(uint32_t now, bool &parkedNow) {
+  portENTER_CRITICAL(&stateMux);
+  parkedNow = gateParked || gear118Raw == TESLA_GEAR_P;
+  const uint32_t gearStamp = gear118Ms;
+  portEXIT_CRITICAL(&stateMux);
+  return AwayParkGate::allowOccupancyReplay(parkedNow, gearStamp, now);
+}
+
 static void awayParkServiceTick() {
   const uint32_t now = (uint32_t)millis();
   bool parkedNow = false;
-  portENTER_CRITICAL(&stateMux);
-  parkedNow = gateParked;
-  portEXIT_CRITICAL(&stateMux);
+  const bool allowReplay = awayParkOccupancyAllowed(now, parkedNow);
 
   bool seatWaitAp = false;
   const uint32_t seatRemainMs = seatOccHoldDelayRemainingMs(now, seatWaitAp);
@@ -442,6 +477,8 @@ static void awayParkServiceTick() {
       awayParkSimActive = false;
       awayParkPhase = AWAY_PARK_OFF;
       awayParkRequest = 0u;
+    } else if (!allowReplay) {
+      awayParkSimActive = false;
     } else if ((uint32_t)(now - awayParkLastSimTxMs) >= AWAY_PARK_SIM_PERIOD_MS) {
       awayParkLastSimTxMs = now;
       awayParkSimActive = hasAnyTmpl;
@@ -453,7 +490,7 @@ static void awayParkServiceTick() {
   }
 
   // 独立「座椅在位保持」重放：复用同一组 0x30A/0x3A1/0x3C2 模板（10 Hz），支持 0~30s 延迟启动
-  if (seatOccHoldEnabled && seatDelayReady && !txBlocked && hasAnyTmpl) {
+  if (seatOccHoldEnabled && seatDelayReady && allowReplay && !txBlocked && hasAnyTmpl) {
     seatOccHoldActive = true;
     if (!simForAwayPark && (uint32_t)(now - seatOccHoldLastTxMs) >= AWAY_PARK_SIM_PERIOD_MS) {
       seatOccHoldLastTxMs = now;
@@ -464,6 +501,10 @@ static void awayParkServiceTick() {
     seatOccHoldActive = false;
   }
 
+  if (!allowReplay && hasAnyTmpl) {
+    // Require new samples after leaving Park. Never carry parked state into a drive.
+    awayPark30aValid = awayPark3a1Valid = awayPark3c2Valid = false;
+  }
   if (needSimTx) {
     s30a = awayPark30aValid;
     if (s30a) { memcpy(d30a, awayPark30aRaw, 8u); b30a = awayPark30aBus; l30a = awayPark30aDlc; }
@@ -510,16 +551,10 @@ static void awayParkTask(void *param) {
 }
 
 static String awayParkStatsJson() {
+  uint8_t dasState;
+  const AwayParkGate gate = awayParkGateSnapshot(dasState);
   const uint32_t now = (uint32_t)millis();
-  bool parkedNow = false, dasValid = false;
-  uint8_t dasState = 0u;
-  uint32_t dasObservedMs = 0u;
-  portENTER_CRITICAL(&stateMux);
-  parkedNow = gateParked;
-  dasValid = dasAutopilotStateValid;
-  dasState = dasAutopilotState4;
-  portEXIT_CRITICAL(&stateMux);
-
+  const char *reason = gate.beginBlock(now);
   portENTER_CRITICAL(&awayParkMux);
   const bool enabled = awayParkEnabled;
   const AwayParkPhase phase = awayParkPhase;
@@ -548,8 +583,6 @@ static String awayParkStatsJson() {
   const uint32_t txOk = awayParkTxOk;
   const uint32_t txFail = awayParkTxFail;
   const int32_t lastErr = awayParkLastTxErr;
-  const bool stockFresh = (awayPark293Valid[1] && (uint32_t)(now - awayPark293Ms[1]) <= AWAY_PARK_STOCK_FRESH_MS) ||
-                          (awayPark293Valid[0] && (uint32_t)(now - awayPark293Ms[0]) <= AWAY_PARK_STOCK_FRESH_MS);
   portEXIT_CRITICAL(&awayParkMux);
 
   uint32_t enableRemainMs = 0u;
@@ -559,16 +592,15 @@ static String awayParkStatsJson() {
   }
   const bool slotFresh = (slotMs != 0u) && ((uint32_t)(now - slotMs) <= 2000u);
   const uint32_t slotAgeMs = slotMs ? (uint32_t)(now - slotMs) : 0u;
-  const bool dasFresh = dasValid;
-  const bool ready = !parkedNow && slotFresh && slotType <= 3u && stockFresh;
   const uint32_t remMs = (req != 0u && reqAt != 0u && (uint32_t)(now - reqAt) < 15000u)
       ? (15000u - (uint32_t)(now - reqAt)) : 0u;
 
-  (void)dasObservedMs;
   String json;
   JsonWriterArduino jw(json);
   jw.boolean("ok", true);
-  jw.boolean("supported", awayParkSupported());
+  jw.boolean("supported", gate.supported);
+  jw.boolean("canEnable", !gate.enableBlock());
+  jw.string("blockReason", reason ? reason : "");
   jw.boolean("enabled", enabled);
   jw.string("phase", awayParkPhaseName(phase));
   jw.u32("state", dasState);
@@ -582,11 +614,11 @@ static String awayParkStatsJson() {
   jw.u32("simulationBlocked", simBlk);
   jw.u32("simulationLastId", simId);
   jw.u32("simulationLastBus", simBus);
-  jw.boolean("parked", parkedNow);
-  jw.boolean("ready", ready);
+  jw.boolean("parked", gate.parked);
+  jw.boolean("ready", reason == nullptr);
   jw.boolean("waitBrake", false);
-  jw.boolean("dasFresh", dasFresh);
-  jw.boolean("stockFresh", stockFresh);
+  jw.boolean("dasFresh", gate.dasFresh(now));
+  jw.boolean("stockFresh", gate.stockFresh(now));
   jw.u32("stockBus", stockBus);
   jw.u32("stockReq", stockReq);
   jw.boolean("slotFresh", slotFresh);

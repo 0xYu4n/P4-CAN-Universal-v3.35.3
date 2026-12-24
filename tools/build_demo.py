@@ -55,10 +55,12 @@ DEMO_SCRIPT = """<script id="demo-api">(()=>{
   const canTraffic={can1State:1,can1Ready:true,can1TrafficSeen:true,can1TrafficOnline:true,can1TrafficAgeMs:8,can2State:1,can2Ready:true,can2TrafficSeen:true,can2TrafficOnline:true,can2TrafficAgeMs:12,can3State:1,can3Ready:true,can3TrafficSeen:true,can3TrafficOnline:true,can3TrafficAgeMs:16,mcpTrafficSeen:true,mcpTrafficOnline:true,mcpTrafficAgeMs:18,twaiTrafficSeen:true,twaiTrafficOnline:true,twaiTrafficAgeMs:22};
   const homeFast={nag:{torque:.03,apActive,canAState:1},blink:{dasState,dasStateValid:true,displayState:dasState,displayStateValid:true,canReinitializing:false,enabled:true,noaSessionStateName:noaActive?'READY':'INACTIVE'},summon:{canState:1,canStateName:'RUNNING'},cantraffic:canTraffic,r79,gauge};
   const homeSlow={blink:{enabled:true,delayMs:300},summon:{tlssc:false},s3xy,r79,lab3f8:{alcMode:0}};
-  const lighting={ok:true,bodyTxSupported:model!==1,stalkSupported:turn===1,running:false,apActive,apForcedHighBeam:false,strobeGesture:false,stalklessGesture:false,doubleFlashCount:0,strobeActive:false,lowBeamFollow:false,frontFogFollow:false,frontFogManual:false,corneringFog:false,hornFlash:false,hornPulse:false,reverseHazard:false,hardBrakeHazard:false,eapMode:0,reverseRearFog:false,dynamicBrakeMode:0,pilotMode:0,txOk:0,txFail:0};
+  const awayPark={ok:true,demo:true,supported:true,canEnable:true,enabled:false,phase:'off',stockFresh:true,txOk:0,request:0};
+  let awayParkExpires=0;
+  const lighting={ok:true,bodyTxSupported:model!==1,stalkSupported:turn===1,running:false,apActive,apForcedHighBeam:false,strobeGesture:false,stalklessGesture:false,doubleFlashCount:0,strobeActive:false,lowBeamFollow:false,frontFogFollow:false,frontFogManual:false,corneringFog:false,hornFlash:false,hornPulse:false,doorHazard:false,turnHazardMode:0,reverseHazard:false,hardBrakeHazard:false,eapMode:0,reverseRearFog:false,dynamicBrakeMode:0,pilotMode:0,txOk:0,txFail:0};
   const canGpio={ok:true,custom:false,bus1Tx:4,bus1Rx:5,bus2Tx:26,bus2Rx:27,bus3Tx:2,bus3Rx:3,defaults:{bus1Tx:4,bus1Rx:5,bus2Tx:26,bus2Rx:27,bus3Tx:2,bus3Rx:3},scan:{running:false,done:false,pairs:[]}};
   const uplink={ok:true,enabled:false,haveCfg:false,ssid:'',connected:false,napt:false,ip:'',rssi:0,attempts:0,failStreak:0,retryMs:300000,parked:true,autoRetry:false,driveBlocked:false,settleLeftMs:0,upSec:0,stations:1,error:''};
-  const sysStats={fwVersion:'v3.35.3-c18 (demo)',chipModel:'ESP32-P4',cpuFreqMHz:400,cpuCores:2,uptimeS:3600,vehicleAwake:true,vehiclePowerOnS:3600,resetReason:'POWERON',rtcBootCount:1,networkState:'READY',hostedHostVersion:'2.12.13',wifiStarted:true,apStarted:true,wifiMode:2,apIp:'192.168.4.1',apClients:1,internalRamFreeBytes:207980,internalRamTotalBytes:453828,internalRamMinFreeBytes:105672,internalRamLargestBlockBytes:139252,psramTotalBytes:33554432,psramFreeBytes:29754732,psramLargestBlockBytes:29360116,stackCanA:6912,stackCanB:6724,stackCanSup:5704,stackWeb:5068,stackS3xy:6068,canHardReinit:0,canHardReinitFail:0,canLastHardDiagReasonName:'NONE',...canTraffic};
+  const sysStats={fwVersion:'v3.35.3-c19 (demo)',chipModel:'ESP32-P4',cpuFreqMHz:400,cpuCores:2,uptimeS:3600,vehicleAwake:true,vehiclePowerOnS:3600,resetReason:'POWERON',rtcBootCount:1,networkState:'READY',hostedHostVersion:'2.12.13',wifiStarted:true,apStarted:true,wifiMode:2,apIp:'192.168.4.1',apClients:1,internalRamFreeBytes:207980,internalRamTotalBytes:453828,internalRamMinFreeBytes:105672,internalRamLargestBlockBytes:139252,psramTotalBytes:33554432,psramFreeBytes:29754732,psramLargestBlockBytes:29360116,stackCanA:6912,stackCanB:6724,stackCanSup:5704,stackWeb:5068,stackS3xy:6068,canHardReinit:0,canHardReinitFail:0,canLastHardDiagReasonName:'NONE',...canTraffic};
   for(let n=1;n<=3;n++)Object.assign(sysStats,{['can'+n+'Name']:['BODY','CHASSIS','PARTY'][n-1],['can'+n+'State']:1,['can'+n+'Ready']:true,['can'+n+'StatusSeen']:true,['can'+n+'StatusAgeMs']:35,['can'+n+'Controller']:n-1,['can'+n+'TxPin']:[4,26,2][n-1],['can'+n+'RxPin']:[5,27,3][n-1],['can'+n+'Bitrate']:500000,['can'+n+'Mode']:'NORMAL',['can'+n+'InitResult']:'ESP_OK',['can'+n+'RxCount']:n*100000,['can'+n+'RxPolls']:n*150000,['can'+n+'RxResult']:'ESP_ERR_TIMEOUT',['can'+n+'Tec']:0,['can'+n+'Rec']:0,['can'+n+'TxAccepted']:n*120,['can'+n+'TxRejected']:0,['can'+n+'BusErrors']:0,['can'+n+'ArbLost']:0,['can'+n+'DriverTxFailed']:0,['can'+n+'BusOffCount']:0,['can'+n+'Recoveries']:0,['can'+n+'RecoveryFailures']:0});
 
   window.__t2PreviewSetAp=next=>{
@@ -128,7 +130,23 @@ DEMO_SCRIPT = """<script id="demo-api">(()=>{
     if(path==='/api/isa-suppression/config'){if(params.has('enabled'))isa.enabled=params.get('enabled')==='1';return send(isa);}
     if(path==='/api/continuous-ap/config'){update(continuous);if(params.has('enabled'))continuous.enabled=params.get('enabled')==='1';continuous.effectiveEnabled=continuous.enabled&&continuous.supported;continuous.state=continuous.effectiveEnabled?'WAITING':'DISABLED';return send(continuous);}
     if(path.startsWith('/api/lab/fsd/')){if(path.endsWith('/update')){const key=params.get('field');if(key==='pauseOnAp')fsd.pauseOnAp=params.get('enabled')==='1';else{fsd[key+'Echo']=params.get('enabled')==='1';fsd[key+'Value']=Number(params.get('value'));}}fsd.apBlocked=fsd.pauseOnAp&&apActive;return send(fsd);}
-    if(path.startsWith('/api/lighting/')){if(path.endsWith('/update')){for(const [k,v] of params){if(k in lighting)lighting[k]=['doubleFlashCount','dynamicBrakeMode','pilotMode','eapMode'].includes(k)?Number(v):v==='1';}}lighting.apActive=apActive;lighting.rearFogLampOn=apActive&&lighting.pilotMode===3;gauge.frontFogOn=lighting.frontFogManual;return send(lighting);}
+    if(path.startsWith('/api/away-park/')){
+      if(path.endsWith('/config')){
+        awayPark.enabled=params.get('enabled')==='1';
+        awayPark.phase=awayPark.enabled?'armed':'off';awayPark.request=0;
+        awayParkExpires=Date.now()+120000;
+      }
+      if(awayPark.enabled&&Date.now()>=awayParkExpires){awayPark.enabled=false;awayPark.phase='off';}
+      if(path.endsWith('/begin')&&awayPark.phase==='armed'){awayPark.phase='begin';awayPark.request=12;awayPark.txOk++;}
+      if(path.endsWith('/abort')&&awayPark.enabled){
+        const sent=awayPark.phase==='begin';
+        awayPark.phase=sent?'aborting':'off';awayPark.request=sent?7:0;awayPark.enabled=false;if(sent)awayPark.txOk++;
+      }
+      awayPark.enableRemainMs=awayPark.enabled?awayParkExpires-Date.now():0;
+      awayPark.ready=awayPark.phase==='armed';awayPark.blockReason=awayPark.enabled?'':'disabled';
+      return send(awayPark);
+    }
+    if(path.startsWith('/api/lighting/')){if(path.endsWith('/update')){for(const [k,v] of params){if(k in lighting)lighting[k]=['turnHazardMode','doubleFlashCount','dynamicBrakeMode','pilotMode','eapMode'].includes(k)?Number(v):v==='1';}}lighting.apActive=apActive;lighting.rearFogLampOn=apActive&&lighting.pilotMode===3;gauge.frontFogOn=lighting.frontFogManual;return send(lighting);}
     if(path.startsWith('/api/lab/service-mode/')){const supported=topology!==3,bus=topology===1?'CAN B':'CAN A';return send({ok:true,supported,available:supported&&features.lab,bus});}
     if(path.startsWith('/api/r79/ap-control/')){update(r79ap);for(const key of ['enabled','allowManualDriving'])if(params.has(key))r79ap[key]=params.get(key)==='1';return send(r79ap);}
     if(path.startsWith('/api/lab/auto-lane-change/')){{if(params.has('enabled'))ulc.autoLaneChangeEnabled=params.get('enabled')==='1';if(params.has('bus'))ulc.autoLaneChangeTargetBus=Number(params.get('bus'));}ulc.autoLaneChangeGateOpen=ulc.autoLaneChangeEnabled&&apActive;return send(ulc);}

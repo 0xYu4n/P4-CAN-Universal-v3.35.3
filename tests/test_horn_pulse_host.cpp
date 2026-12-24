@@ -24,6 +24,8 @@ uint32_t lastDASStatusMillis = 1000, gear118Ms = 1000;
 struct { bool vehicleSpeedValid = true; uint32_t lastVehicleSpeedMs = 1000; uint16_t vehicleSpeedRaw = 1000; } nagCtx;
 struct { uint8_t pendingDir = 0; } blinkerTxRequestState;
 struct FeifanBodySnapshot {
+  bool valid102=false,valid103=false,flOpen=false,frOpen=false,rlOpen=false,rrOpen=false;
+  uint32_t last102Ms=0,last103Ms=0;
   bool valid129 = false;
   uint32_t last129Ms = 0;
   int16_t steeringDeciDeg = 0;
@@ -126,17 +128,18 @@ int main() {
       lightingService();
     }
   };
-  // 1) 短按（1.5 秒）：完全不接管，只有原厂喇叭
-  runHeld(1000, 2500, true);
-  runHeld(2505, 2700, false);
+  // 1) 短按（0.5 秒）：完全不接管，只有原厂喇叭
+  runHeld(1000, 1500, true);
+  runHeld(1505, 1700, false);
   assert(!lightingState.hornPulse.active && sent.empty());
 
-  // 2) 按住不足 2 秒：仍不接管
-  runHeld(3000, 4950, true);
+  // 2) 按住不足 1 秒：仍不接管
+  runHeld(4000, 4995, true);
+  now = 4999; lightingService();
   assert(!lightingState.hornPulse.active && sent.empty());
 
-  // 3) 按满 2 秒：在仍按住时立刻启动，首拍为「停」（发清零帧打断原厂长鸣）
-  runHeld(4955, 5000, true);
+  // 3) 按满 1 秒：在仍按住时立刻启动，首拍为「停」（发清零帧打断原厂长鸣）
+  runHeld(5000, 5000, true);
   assert(lightingState.hornPulse.active);
   assert(!sent.empty() && sent.back().can_id == LIGHTING_ID_VCLEFT_SWITCH);
   assert((sent.back().data[0] & LIGHTING_3C2_HORN_MASK) == 0u);
@@ -265,7 +268,7 @@ int main() {
     lightingState = {};
     lightingHornDiag = {};
     sent.clear();
-    for (uint32_t t = 55000; t <= 57000; t += 50) {
+    for (uint32_t t = 56000; t <= 57000; t += 50) {
       now = t;
       gear118Ms = nagCtx.lastVehicleSpeedMs = now;
       sendStockHorn(true);

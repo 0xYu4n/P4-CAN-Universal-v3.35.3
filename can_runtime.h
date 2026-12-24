@@ -530,6 +530,8 @@ static void canTaskNativeA(void* arg) {
         feifanBatteryObserve(0, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
         driveExtraObserve(rxf.bus, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
         feifanBodyObserve(activeCanAIsBody() ? P4_BODY : (uint8_t)rxf.bus, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
+        if (rxf.bus == P4_BODY && rxf.can_id == AWAY_PARK_ID_293)
+          awayParkObserveFrame(rxf.bus, rxf.can_id, rxf.can_dlc, rxf.data, prefetchedRxMs[bi]);
         lightingObserve(rxf.bus,(uint16_t)(rxf.can_id&0x1fffffffUL),rxf.can_dlc,rxf.data,countryRxEpoch,prefetchedRxMs[bi]);
         feifanServiceObserve(rxf.can_id&0x1fffffffUL,rxf.data,rxf.can_dlc);
         if (activeCanAIsBody() && !canUsbPassive()) feifanS3Observe(P4_BODY, (uint16_t)(rxf.can_id & 0x7FFUL), rxf.data, rxf.can_dlc);

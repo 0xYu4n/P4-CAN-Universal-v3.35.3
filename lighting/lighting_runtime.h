@@ -1,5 +1,6 @@
 #pragma once
 #include "lighting_reference_pure.h"
+#include "hazard_priority_pure.h"
 #include "../auto_blinker_pure.h"
 #include "../tesla_can_fields_pure.h"
 
@@ -35,6 +36,8 @@ struct LightingRuntime {
   uint32_t carPushMs=0, beam5Ms=0, beam6Ms=0;
   bool dynSent=false, horn3e9Sent=false, autoHazardSent=false, autoHazardActive=false;
   uint32_t revHazardHoldUntilMs=0, hardBrakeHazardUntilMs=0;
+  LightingHazardPriority hazardPriority={};
+  uint32_t turnInputMs=0;
   bool strobeReleaseNeeded=false, lastStrobePullSent=false;
   bool lastHornPullSent=false;
   uint8_t rearFogBurstEdges=0;
@@ -86,11 +89,13 @@ static bool lightingLowBeamFollowStrobe=false;
 static bool lightingFrontFogFollowStrobe=false;
 static bool lightingCorneringFog=false;
 static bool lightingFrontFogManual=false;
-static bool lightingHornPulse=false; // 默认关闭：长按喇叭 2 秒是常见的正常警示动作
+static bool lightingHornPulse=false; // 默认关闭，开启后按满 1 秒开始脉冲
 // 脉冲喇叭实车诊断：独立于 lightingState，不随 CAN epoch 重置，开机后累计。
 static LightingHornDiagPure lightingHornDiag={};
 static bool lightingReverseHazard=false;
 static bool lightingHardBrakeHazard=false;
+static bool lightingDoorHazard=false;
+static uint8_t lightingTurnHazardMode=0;
 static uint32_t lightingTxOk=0,lightingTxFail=0;
 
 static bool lightingApSnapshot(uint32_t now) {
@@ -125,13 +130,18 @@ static void lightingSettingsLoad(){
     lightingHornPulse=((ext&0x200u)!=0u)&&((ext&0x100u)!=0u);
     lightingReverseHazard=(ext&0x400u)!=0u;
     lightingHardBrakeHazard=(ext&0x800u)!=0u;
+    lightingDoorHazard=(ext&0x1000u)!=0u;
+    const uint8_t turnMode=(ext>>13)&3u;
+    lightingTurnHazardMode=turnMode<=2u?turnMode:0u;
   }
 }
-static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow=false,bool frontFogManual=false,bool hornPulse=false,bool reverseHazard=false,bool hardBrakeHazard=false){
+static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCount,bool lowBeamFollow,bool corneringFog,bool frontFogFollow,bool frontFogManual,bool hornPulse,bool reverseHazard,bool hardBrakeHazard,bool doorHazard,uint8_t turnHazardMode){
+  if(turnHazardMode>2u)return false;
   doubleFlashCount=lightingDoubleFlashSanitizePure(doubleFlashCount);
   if(!canTxBarrierMutex||xSemaphoreTake(canTxBarrierMutex,pdMS_TO_TICKS(100))!=pdTRUE)return false;
   Preferences p;bool saved=false;
-  const uint32_t value=0x80000000u|(stalklessGesture?0x01u:0u)|(uint32_t(doubleFlashCount)<<1)|(lowBeamFollow?0x10u:0u)|(corneringFog?0x20u:0u)|(frontFogFollow?0x40u:0u)|(frontFogManual?0x80u:0u)|(hornPulse?0x100u:0u)|0x200u|(reverseHazard?0x400u:0u)|(hardBrakeHazard?0x800u:0u);
+  const uint32_t value=0x80000000u|(stalklessGesture?0x01u:0u)|(uint32_t(doubleFlashCount)<<1)|(lowBeamFollow?0x10u:0u)|(corneringFog?0x20u:0u)|(frontFogFollow?0x40u:0u)|(frontFogManual?0x80u:0u)|(hornPulse?0x100u:0u)|0x200u|(reverseHazard?0x400u:0u)|(hardBrakeHazard?0x800u:0u)|
+      (doorHazard?0x1000u:0u)|(uint32_t(turnHazardMode)<<13);
   if(p.begin("features",false)){
     saved=p.putUInt("lighting_ext",value)==sizeof(uint32_t)&&p.getUInt("lighting_ext",0)==value;
     p.end();
@@ -158,6 +168,9 @@ static bool lightingExtSettingsSave(bool stalklessGesture,uint8_t doubleFlashCou
     lightingHornPulse=hornPulse;
     lightingReverseHazard=reverseHazard;
     lightingHardBrakeHazard=hardBrakeHazard;
+    lightingDoorHazard=doorHazard;
+    if(lightingTurnHazardMode!=turnHazardMode)lightingState.hazardPriority={};
+    lightingTurnHazardMode=turnHazardMode;
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
   xSemaphoreGive(canTxBarrierMutex);return saved;
@@ -451,6 +464,9 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
         const bool vcEcho=hbMux1&&s.vcleftMux1.sent&&lightingAgeOkPure(ms,s.vcleftMux1.sentMs,199u)&&
             memcmp(data,s.vcleftMux1.last,8)==0;
         if(hbMux1&&!vcEcho&&activeTurnSignalVariant!=TURN_SIGNAL_STALK){
+          // VCLEFT MUX1 switch value 2 is pressed; ignore SNA and OFF.
+          if(vcleftLeftButtonPure(data)==2u||vcleftRightButtonPure(data)==2u)
+            s.turnInputMs=ms?ms:1u;
           s.vcleftMux1.valid=true;s.vcleftMux1.ms=ms;s.vcleftMux1.dlc=8;memcpy(s.vcleftMux1.data,data,8);
           lightingSyncApGestures(s,ap);
           const bool edge=hbPressedRaw&&!s.beamButtonDown;
@@ -543,6 +559,9 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
         t.valid=true;t.ms=ms;memcpy(t.data,data,dlc);
         if(stalk){
           s.stalkAccepted++;
+          const uint8_t turn=data[2]&15u;
+          if(activeTurnSignalVariant==TURN_SIGNAL_STALK&&
+             (turn==2u||turn==4u||turn==6u||turn==8u))s.turnInputMs=ms?ms:1u;
           // 计数器基线只跟随「不是我方回环」的帧：首帧建立、车端跳计数时的
           // 自愈都靠这一条，否则基线一旦落后就再也认不出车端帧。
           if(!ringHit||carCounter){s.stalkSccmCounter=counter;s.stalkSccmCounterValid=true;}
@@ -615,6 +634,7 @@ static void lightingService(){
   if(s.epoch!=epoch){s=LightingRuntime{};s.epoch=epoch;}
   if(!transport){
     s.run={};s.train={};s.dynamic={};s.dynSent=false;s.horn3e9Sent=false;
+    s.hazardPriority={};s.turnInputMs=0u;
     s.autoHazardSent=false;s.autoHazardActive=false;s.revHazardHoldUntilMs=0u;s.hardBrakeHazardUntilMs=0u;
     s.extBody3e9Sent=false;s.extStalk249Sent=false;s.vcleft3c2Sent=false;s.lastVcleftPullSent=false;
     s.vcleftMux0Sent=false;s.lastVcleftMux0Level=false;s.vcleftMux0EchoPending=false;s.hornFollowPending=false;
@@ -675,7 +695,18 @@ static void lightingService(){
     // P 挡长按副驾（右侧）照明灯 3 秒切换「每次上电自动」EAP（写 NVS，在临界区外执行）
     if(lightingMapLightEapStepPure(s.mapEapR,isParkNow,now))togglePersistEapReq=true;
     const bool eapAckHazard=lightingMapLightEapAckStepPure(s.mapEap,now);
-    autoHazardWant=(lightingReverseHazard&&s.revHazardHoldUntilMs!=0u)||(lightingHardBrakeHazard&&s.hardBrakeHazardUntilMs!=0u)||eapAckHazard;
+    const bool doorOpen=lightingDoorHazard&&(
+        (bodySnap.valid102&&lightingAgeOkPure(now,bodySnap.last102Ms,1000u)&&(bodySnap.flOpen||bodySnap.rlOpen))||
+        (bodySnap.valid103&&lightingAgeOkPure(now,bodySnap.last103Ms,1000u)&&(bodySnap.frOpen||bodySnap.rrOpen)));
+    const uint8_t sources=(doorOpen?LIGHTING_HAZARD_DOOR:0u)|
+        ((lightingReverseHazard&&s.revHazardHoldUntilMs!=0u)?LIGHTING_HAZARD_REVERSE:0u);
+    const bool lampsFresh=bodySnap.valid3F5&&lightingAgeOkPure(now,bodySnap.last3F5Ms,500u);
+    const bool singleTurn=lampsFresh&&!bodySnap.hazardOn&&(bodySnap.turnLeftOn!=bodySnap.turnRightOn);
+    const bool turn=singleTurn||blinkerBusy||lightingAgeOkPure(now,s.turnInputMs,300u);
+    const bool idle=lampsFresh&&!bodySnap.hazardOn&&!bodySnap.turnLeftOn&&!bodySnap.turnRightOn;
+    const bool normalHazard=lightingHazardStepPure(s.hazardPriority,sources,lightingTurnHazardMode,turn,idle,now)!=0u;
+    const bool emergency=lightingHardBrakeHazard&&s.hardBrakeHazardUntilMs!=0u;
+    autoHazardWant=normalHazard||emergency||eapAckHazard;
     s.autoHazardActive=autoHazardWant;
     bool fresh=false,lit=false,cancel=false;
     lightingBeamReportPure(now,s.beam6Ms,s.beam6,s.beam5Ms,s.beam5,fresh,lit,cancel,s.beamD4,s.beam5Ms!=0u);
@@ -774,8 +805,9 @@ static void lightingService(){
        (beam||requested||s.dynSent||autoHazardWant||s.autoHazardSent||bodyStrobeActive||bodyReleaseNow)){
       sendBody=true;bodyOut.can_id=0x3e9u;bodyOut.can_dlc=8;memcpy(bodyOut.data,s.body.data,8);
       if(requested)lightingApplyDynamicBrakePure(bodyOut.data,true);
-      if(autoHazardWant)lightingApplyHazardPure(bodyOut.data,true);
-      else if(s.autoHazardSent)lightingApplyHazardPure(bodyOut.data,false);
+      // On release send the original request unchanged, including stock hazards.
+      if(autoHazardWant&&(bodyOut.data[0]&LIGHTING_3E9_HAZARD_CLEAR_MASK)==0u)
+        lightingApplyHazardPure(bodyOut.data,true);
       if(bodyStrobeActive){
         lightingApplyStrobeDecision3E9Pure(bodyOut.data,bodyStrobeLevel,lightingLowBeamFollowStrobe);
         extBodyNext=true;horn3e9Next=hornActiveNow;
@@ -812,7 +844,7 @@ static void lightingService(){
       }
     }
 
-    // B3) 0x3C2 VCLEFT_switchStatus MUX0 Byte 0 Bit 2 脉冲喇叭注入（长按 2 秒启动，松手停止）
+    // B3) 0x3C2 VCLEFT_switchStatus MUX0 Byte 0 Bit 2 脉冲喇叭注入（长按 1 秒启动，松手停止）
     if(s.hornPulseTestUntilMs!=0u&&(int32_t)(now-s.hornPulseTestUntilMs)>=0){
       s.hornPulseTestUntilMs=0u;
       if(s.hornPulse.active){s.hornPulse.active=false;s.hornPulse.level=false;s.hornPulse.activeStartMs=0u;s.hornPulse.releaseNeeded=true;}

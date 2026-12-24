@@ -3786,6 +3786,10 @@ static String driverMonitoringControlJson() {
   jw.boolean("seatHoldSupported", awayParkSupported());
   jw.boolean("seatHoldEnabled", seatHoldEn);
   jw.boolean("seatHoldActive", seatHoldAct);
+  bool parkedNow = false;
+  const bool allowReplay = awayParkOccupancyAllowed(nowMs, parkedNow);
+  jw.boolean("seatHoldParked", parkedNow);
+  jw.boolean("seatHoldGearBlocked", !allowReplay);
   jw.u32("seatHoldDelaySec", seatDelay);
   jw.boolean("seatHoldWaitingAp", seatWaitAp);
   jw.boolean("seatHoldDelayPending", !seatWaitAp && seatRemMs > 0u);

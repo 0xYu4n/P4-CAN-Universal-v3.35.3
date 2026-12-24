@@ -1958,16 +1958,16 @@ static inline bool lightingHornFlashStepPure(LightingHornFlashPure &s, bool enab
 }
 
 // ---------------------------------------------------------------------------
-// 长按 2 秒脉冲喇叭（0x3C2 MUX0 Byte 0 Bit 2 实车验证通道）：
-//   按住方向盘喇叭 >= 2000 ms 后，在继续按住期间由模块接管 0x3C2 打断原厂
+// 长按 1 秒脉冲喇叭（0x3C2 MUX0 Byte 0 Bit 2 实车验证通道）：
+//   按住方向盘喇叭 >= 1000 ms 后，在继续按住期间由模块接管 0x3C2 打断原厂
 //   长鸣，变成高频脉冲（120 ms 停 / 100 ms 响）；一松手立即停止并发释放帧。
-//   2 秒以内的短按、正常鸣笛完全不受影响。10 秒安全上限后停止接管（喇叭
+//   不足 1 秒的短按、正常鸣笛完全不受影响。10 秒安全上限后停止接管（喇叭
 //   回到原厂长鸣，直到松手）。
 //   车端按住期间 MUX0 每帧都带喇叭位：「停」相位里我们紧跟每一帧车端帧
 //   补发一帧清掉喇叭位的副本；「响」相位直接让车端帧生效。
 // ---------------------------------------------------------------------------
 
-static constexpr uint32_t LIGHTING_HORN_PULSE_HOLD_MS    = 2000u;
+static constexpr uint32_t LIGHTING_HORN_PULSE_HOLD_MS    = 1000u;
 static constexpr uint32_t LIGHTING_HORN_PULSE_ON_MS      = 100u;
 static constexpr uint32_t LIGHTING_HORN_PULSE_OFF_MS     = 120u;
 static constexpr uint32_t LIGHTING_HORN_PULSE_MAX_RUN_MS = 10000u;
@@ -2081,7 +2081,7 @@ static inline bool lightingHornPulseStepPure(LightingHornPulsePure &s, bool enab
 
 // ---------------------------------------------------------------------------
 // 脉冲喇叭实车诊断（只读统计，不影响任何发帧决策）
-//   用于定位「长按 2 秒松手后不触发」：车端 0x3C2 MUX0 帧的真实节奏、
+//   用于定位「长按 1 秒不触发」：车端 0x3C2 MUX0 帧的真实节奏、
 //   是否读到喇叭位、测得的按住时长、超时清零次数、脉冲启动与发帧结果。
 // ---------------------------------------------------------------------------
 static constexpr uint32_t LIGHTING_HORN_PULSE_TEST_MS = 2000u;

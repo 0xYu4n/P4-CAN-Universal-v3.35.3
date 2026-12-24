@@ -24,7 +24,7 @@ std::vector<CanFrame> sent;bool txSuccess=true;
 int p4CanSendFrame(const CanFrame*f){assert(held);sent.push_back(*f);return txSuccess?0:-1;}
 std::map<std::string,uint32_t> nvsStore;bool writeOk=true;
 struct Preferences{bool begin(const char*,bool){return true;}uint32_t getUInt(const char*k,uint32_t d){auto it=nvsStore.find(k);return it==nvsStore.end()?d:it->second;}size_t putUInt(const char*k,uint32_t v){if(!writeOk)return 0;nvsStore[k]=v;return 4;}void end(){}};
-// 桩：lighting_runtime.h 依赖挡位枚举与车身快照（本测试不覆盖这两条通路）。
+// 桩：lighting_runtime.h 依赖挡位枚举与车身快照。
 enum{TESLA_GEAR_INVALID=0,TESLA_GEAR_P=1,TESLA_GEAR_R=2,TESLA_GEAR_N=3,TESLA_GEAR_D=4,TESLA_GEAR_SNA=7};
 struct FeifanBodySnapshot{
   bool valid102=false,valid103=false,valid2E1=false,valid25D=false,valid3F5=false,valid129=false;
@@ -37,7 +37,8 @@ struct FeifanBodySnapshot{
   bool turnLeftOn=false,turnRightOn=false;
   int16_t steeringDeciDeg=0;
 };
-static FeifanBodySnapshot feifanBodySnapshot(){return FeifanBodySnapshot{};}
+static FeifanBodySnapshot bodyData;
+static FeifanBodySnapshot feifanBodySnapshot(){return bodyData;}
 #include "fakes/eap_settings_fake.h"
 #include "runtime_gate_pure.h"
 #include "lighting/lighting_runtime.h"
@@ -226,4 +227,60 @@ int main(){
  server.args={{"apForcedHighBeam","0"}};httpLightingUpdate();assert(server.status==200&&!lightingPermission);
  activeTurnSignalVariant=2;server.args={{"apForcedHighBeam","1"}};httpLightingUpdate();assert(server.status==200&&lightingPermission);
  httpLightingStats();assert(server.status==200);
+ // c18 migration, strict API parsing and readback after a reboot.
+ reset();gateAPActive=false;gear118Raw=TESLA_GEAR_D;activeTurnSignalVariant=1;
+ lightingSettingsSaveAll(false,0,false,0,false,false);
+ nvsStore["lighting_ext"]=0x80000700u;lightingSettingsLoad();
+ assert(lightingHornPulse&&lightingReverseHazard&&!lightingDoorHazard&&!lightingTurnHazardMode);
+ for(const char* bad:{"-1","3","1x",""}){
+   server.args={{"turnHazardMode",bad}};httpLightingUpdate();assert(server.status==400);
+ }
+ server.args={{"doorHazard","yes"}};httpLightingUpdate();assert(server.status==400);
+ server.args={{"doorHazard","1"},{"turnHazardMode","1"}};writeOk=false;httpLightingUpdate();
+ assert(server.status==503&&!lightingDoorHazard&&!lightingTurnHazardMode);
+ writeOk=true;httpLightingUpdate();assert(server.status==200);
+ lightingDoorHazard=false;lightingTurnHazardMode=0;lightingSettingsLoad();
+ assert(lightingDoorHazard&&lightingTurnHazardMode==1&&lightingHornPulse&&lightingReverseHazard);
+ auto tick=[](uint32_t delta){
+   now+=delta;fresh();bodyData.last102Ms=bodyData.last103Ms=bodyData.last3F5Ms=now;
+   body();lightingService();return lightingState.autoHazardActive;
+ };
+ bodyData.valid102=bodyData.valid103=bodyData.valid3F5=true;
+ bodyData.trunkOpen=bodyData.frunkOpen=bodyData.chargePortOpen=true;
+ assert(!tick(100));
+ bodyData.flOpen=true;assert(tick(100)&&!sent.empty());
+ assert((sent.back().data[0]&LIGHTING_3E9_HAZARD_CLEAR_MASK)==LIGHTING_3E9_HAZARD_ON_SET);
+ bodyData.rrOpen=true;bodyData.flOpen=false;assert(tick(100));
+ stalk(0,2);assert(!tick(100));assert((sent.back().data[0]&LIGHTING_3E9_HAZARD_CLEAR_MASK)==0);
+ assert(!tick(2000)); // mode 1 keeps this door event cancelled
+ gear118Raw=TESLA_GEAR_R;assert(tick(50)); // independent new reverse event
+ gear118Raw=TESLA_GEAR_D;assert(!tick(300));
+ bodyData.rrOpen=false;assert(!tick(50));bodyData.rlOpen=true;assert(tick(50));
+ now+=1001;fresh();body();lightingService();assert(!lightingState.autoHazardActive);
+ server.args={{"turnHazardMode","2"}};httpLightingUpdate();assert(server.status==200);
+ bodyData.rlOpen=false;bodyData.frOpen=true;assert(tick(100));
+ activeTurnSignalVariant=2;
+ uint8_t key[8]={1,0,0,0x80,0,0,0,0};
+ lightingObserve(P4_BODY,0x3c2,8,key,3,now);assert(!tick(50));
+ assert(!tick(350));assert(!tick(400)); // dark blink interval
+ bodyData.turnRightOn=true;assert(!tick(100));bodyData.turnRightOn=false;
+ assert(!tick(100));assert(!tick(400));bodyData.valid3F5=false;assert(!tick(1400));
+ bodyData.valid3F5=true;assert(!tick(50));assert(!tick(400));assert(!tick(400));
+ assert(!tick(399));assert(tick(1));
+ activeTurn=1;assert(!tick(100));bodyData.frOpen=false;assert(!tick(100));
+ activeTurn=0;assert(!tick(1500)); // no restore after all doors close
+ gear118Raw=TESLA_GEAR_R;assert(tick(100));activeTurn=1;assert(!tick(100));
+ gear118Raw=TESLA_GEAR_D;assert(!tick(350));activeTurn=0;assert(!tick(1500));
+ nagCtx.vehicleSpeedRaw=1000;lightingHardBrakeHazard=true;activeTurn=1;pedal(true,true);assert(tick(100));
+ // Preserve a nonzero stock request when sending the module's release.
+ reset();lightingHardBrakeHazard=false;bodyData.frOpen=true;assert(tick(100));
+ uint8_t stock[8]={0xf9,0x09,0x20,0xa1,0x42,0xa9,0x35,0};
+ stock[7]=teslaAdditiveChecksumPure(0x3e9,stock);now+=100;
+ lightingObserve(P4_BODY,0x3e9,8,stock,3,now);activeTurn=1;lightingService();
+ assert(!lightingState.autoHazardActive&&sent.back().data[0]==0xf9);
+ LightingHazardPriority h;
+ assert(lightingHazardStepPure(h,1,0,true,false,0)==1);
+ assert(!lightingHazardStepPure(h,1,2,true,false,0xfffffe00u));
+ for(unsigned i=0;i<1200;i+=400)assert(!lightingHazardStepPure(h,1,2,false,true,0xffffff00u+i));
+ assert(lightingHazardStepPure(h,1,2,false,true,0xffffff00u+1200)==1);
 }

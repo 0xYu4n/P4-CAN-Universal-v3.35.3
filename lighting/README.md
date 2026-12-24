@@ -10,9 +10,15 @@ Rear fog pilot modes 2 and 3 require the same AP signal. On exit the module
 releases its own request using a fresh BODY template, preserving a stock ON
 request. Reverse lighting and the manual front fog setting remain independent.
 
-The optional pulse horn requires 2 s of continuous MUX0 input. It stops on
+The optional pulse horn requires 1 s of continuous MUX0 input. It stops on
 release, after a 600 ms gap or at the 10 s limit. A newer RX timestamp than
 the service tick does not count as a timeout.
+
+Door hazards use the four side doors, with one second of freshness per side.
+Turn priority applies only to door and reverse hazards. Mode 1 cancels each
+active source until it clears. Mode 2 waits for 1.2 seconds of fresh idle lamp
+feedback and resumes only outstanding requests. Stock requests, emergency
+braking and EAP acknowledgements keep priority. Both settings default to off.
 
 Dynamic Brake Light offers Off / Light press / Hard press. It uses the reference
 CHASSIS 0x145 (DLC8) and 0x39D (DLC5) pedal decoders and original state machine,
