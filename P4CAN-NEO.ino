@@ -1,4 +1,4 @@
-// P4-CAN Universal v3.35.0 - Model 3/Y / Model YL firmware
+// P4CAN-NEO - Model 3/Y / Model YL firmware based on P4-CAN Universal
 
 #include <Arduino.h>
 #include <WiFi.h>

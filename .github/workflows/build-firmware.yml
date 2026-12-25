@@ -51,9 +51,9 @@ jobs:
           arduino-cli compile --fqbn "$BASE,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB" --output-dir build_16m .
           # 32MB: bootloader header declares 32MB, partition layout unchanged
           arduino-cli compile --fqbn "$BASE,FlashSize=32M,PartitionScheme=app3M_fat9M_16MB" --output-dir build_32m .
-          cp build_16m/P4-CAN-Universal-v3.35.3.ino.bin release_ota/P4-CAN-Universal-v3.35.3-OTA.bin
-          cp build_16m/P4-CAN-Universal-v3.35.3.ino.merged.bin release_full/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin
-          cp build_32m/P4-CAN-Universal-v3.35.3.ino.merged.bin release_full/P4-CAN-Universal-v3.35.3-FULL-32M.merged.bin
+          cp build_16m/P4CAN-NEO.ino.bin release_ota/P4CAN-NEO-OTA.bin
+          cp build_16m/P4CAN-NEO.ino.merged.bin release_full/P4CAN-NEO-FULL-16M.merged.bin
+          cp build_32m/P4CAN-NEO.ino.merged.bin release_full/P4CAN-NEO-FULL-32M.merged.bin
           cp release_ota/*.bin release_full/*.bin release_all/
           (cd release_all && sha256sum *.bin > SHA256SUMS)
           ls -l release_all/
@@ -61,27 +61,27 @@ jobs:
       - name: Upload OTA firmware package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: P4-CAN-Universal-v3.35.3-OTA
-          path: release_ota/P4-CAN-Universal-v3.35.3-OTA.bin
+          name: P4CAN-NEO-OTA
+          path: release_ota/P4CAN-NEO-OTA.bin
           if-no-files-found: error
 
       - name: Upload FULL-16M firmware package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: P4-CAN-Universal-v3.35.3-FULL-16M
-          path: release_full/P4-CAN-Universal-v3.35.3-FULL-16M.merged.bin
+          name: P4CAN-NEO-FULL-16M
+          path: release_full/P4CAN-NEO-FULL-16M.merged.bin
           if-no-files-found: error
 
       - name: Upload FULL-32M firmware package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: P4-CAN-Universal-v3.35.3-FULL-32M
-          path: release_full/P4-CAN-Universal-v3.35.3-FULL-32M.merged.bin
+          name: P4CAN-NEO-FULL-32M
+          path: release_full/P4CAN-NEO-FULL-32M.merged.bin
           if-no-files-found: error
 
       - name: Upload Combined (OTA + FULL-16M + FULL-32M) package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: P4-CAN-Universal-v3.35.3-ALL
+          name: P4CAN-NEO-ALL
           path: release_all/*
           if-no-files-found: error

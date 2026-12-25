@@ -192,7 +192,7 @@ DEMO_SCRIPT = """<script id="demo-api">(()=>{
 </script>"""
 
 DEMO_CONTROLS = """<details aria-label="Preview controls" id="t2PreviewControls"><summary>Demo controls · simulated vehicle</summary>
-  <div class="previewControlsEyebrow">P4-CAN · DEMO</div>
+  <div class="previewControlsEyebrow">P4CAN-NEO · DEMO</div>
   <div class="previewControlsTitle">Offline dashboard demo</div>
   <div class="previewControlsLabel">AP state</div>
   <div aria-label="AP state" class="previewApChoices" role="group">

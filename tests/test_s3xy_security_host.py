@@ -169,11 +169,21 @@ class SecurityHost(unittest.TestCase):
    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
    print(result.stdout,end='')
 
- def test_package_identity_and_preserved_base_runtime(self):
-  version=ROOT.name.replace('P4-CAN-Universal-','',1)
-  sketch=ROOT/(ROOT.name+'.ino')
-  actual=re.search(r'^#define FW_VERSION "([^"\n]+)"',sketch.read_text(),re.M).group(1)
-  self.assertEqual(actual,version)
+ def test_package_identity(self):
+  sketch=ROOT/'P4CAN-NEO.ino'
+  if sketch.exists():
+   # The repository name no longer contains the firmware version.
+   source=sketch.read_text()
+   base=re.search(r'^#define FW_VERSION "(v\d+\.\d+\.\d+-)" FW_CUSTOM_REV$',source,re.M).group(1)
+   rev=re.search(r'^#define FW_CUSTOM_REV "(c\d+)"$',source,re.M).group(1)
+   self.assertIn(f"fwVersion:'{base}{rev} (demo)'",(ROOT/'dashboard_demo.html').read_text())
+  else:
+   version=ROOT.name.replace('P4-CAN-Universal-','',1)
+   sketch=ROOT/(ROOT.name+'.ino')
+   actual=re.search(r'^#define FW_VERSION "([^"\n]+)"',sketch.read_text(),re.M).group(1)
+   self.assertEqual(actual,version)
+
+ def test_preserved_base_runtime(self):
   baseline=json.loads((ROOT/'SOURCE_BASELINE.json').read_text())
   self.assertEqual(baseline['basePackage'],'P4-CAN-Universal-v3.30.1')
   # This diagnostic patch intentionally adds transport/guard/web observations.
