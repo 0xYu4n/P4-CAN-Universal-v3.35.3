@@ -20,7 +20,7 @@ jobs:
           /tmp/test_drive_extra_host
           g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -I . tests/test_scroll_gear_host.cpp -o /tmp/test_scroll_gear_host
           /tmp/test_scroll_gear_host
-          for test in lighting_runtime away_park_host extensions_pure service_settings summon_range_pure; do
+          for test in lighting_runtime away_park_host parking_replay_guard extensions_pure service_settings summon_range_pure; do
             g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -I . "tests/test_${test}.cpp" -o "/tmp/test_${test}"
             "/tmp/test_${test}"
           done

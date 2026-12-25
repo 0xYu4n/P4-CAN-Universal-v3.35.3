@@ -278,7 +278,7 @@ static void httpFeifanStatus() {
   // 动态刹车灯。独立页读 /api/lighting/stats，这里同时带一份，方便单请求诊断。
   j += ",\"lighting\":";
   j += lightingConfigJson();
-  // TLSSC 免重启：缓存 0x331 + 每次上电补发，省掉「每轮上电重启车机」这一步。
+  // Boot and parking diagnostics. Counts refer to module activity only.
   j += ",\"eapNr\":";
   j += feifanEapNrConfigJson();
   // 无模块标志：未启用链路且从未读到过配置块 = 车上没装 TSL 模块。

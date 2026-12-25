@@ -1,47 +1,8 @@
-// ─────────────────────────────────────────────────────────────
-// TLSSC 免重启（TLSSC anti-restart）—— 「更多功能」里的一个独立开关
-//
-// 要解决的问题
-// ------------
-// TLSSC 恢复（vehicle_logic.h 的 doInjectTlsscRestore）只做一件事：
-// 收到车自己发的 0x331 DAS_autopilotConfig → 把 byte0 低 6 位改成
-// 0x1B（SELF_DRIVING）→ 原帧照发 + 我们再补一份改过的。
-//
-// 这是「车发一帧、我们改一帧」的旁路改写，不是主动造帧。而车机（MCU）
-// 只在自己启动时读一次 DAS 配置并锁存：如果那一刻总线上还没有被改过的
-// 0x331，车机就锁存「封禁」，必须人工重启车机让它重读 —— 于是每轮上电
-// 都要捅一次，这正是用户抱怨的那个现象。上游 Flipper 项目的文档也把
-// TLSSC Restore 直接标成 "Triggers MCU reboot"。
-//
-// 本开关做的事情
-// --------------
-//   1) 把「上一次成功补丁过的 0x331 载荷」缓存到 NVS（每个上电周期最多
-//      写一次，避免频繁擦写）。断电后仍在，下一轮上电即可用。
-//   2) 每次上电（CAN B 就绪）后开一个 180 秒窗口，以 10 Hz 把这条缓存帧
-//      补发回总线 —— 不等车先发。这样车机在启动读配置的任何时刻，总线上
-//      都已经有一条 SELF_DRIVING 的 0x331。
-//   3) 一旦车自己开始发 0x331（2 秒内有新鲜帧且我们的 echo 发成功），立刻
-//      停手，回到「跟随原厂 + 读改重发」模式，不跟真帧抢总线。
-//   4) 窗口到期或补发帧数到上限就停手；车机重启（0x331 静默 >=6s）会再开一窗。
-//      amen.3 起改为「封顶续窗」：每次唤醒周期最多续 3 次、总时长 <=10 分钟、
-//      两次续窗间隔 >=30 秒 —— 既保留 v3.29.3 那版的覆盖率，又不会无限泵帧。
-//   5) amen.3 起每次疑似车机重启（0x331 静默 >=6s 后恢复）都会记一条事件：
-//      静默时长、当时的补发帧数/成功数、最后一次补发距今多久、窗口是否还开着。
-//      这是判定「黑屏到底是补帧没赶上还是车机自己在应用配置」的直接证据。
-//   5) 开关默认开启；v3.29.3-nr2 起换新 NVS key，旧版升级后也是开启，
-//      用户随时可以在页面里关掉（关掉后的状态同样持久化）。
-//
-// 边界与安全
-// ----------
-//   · 只在「被封车辆」+「TLSSC 恢复」都打开时才动作。少了任何一个都
-//     直接返回，绝不替用户决定去改 DAS 配置。
-//   · 只走 CAN B（chassis / VH），与 0x331 的原生路由一致。
-//   · 过和普通注入一样的闸门：TX 屏障、管理员挂起、USB 被动、epoch。
-//   · 没有缓存帧（首次使用）时什么都不发，页面显示「等待首帧」，
-//     不做无依据的合成帧。
-//   · 所有发送失败只计数，不阻断 CAN 任务。
-// ─────────────────────────────────────────────────────────────
 #pragma once
+#include "parking_replay_guard.h"
+
+// 开机尝试和周期补发分别记账。控制器接收入队不能证明车机收到或已应用。
+// 周期补发须额外满足停车条件。诊断数据不改变原有发送保护和周期预算。
 
 #define FEIFAN_EAP_NR_NS      "feifan"   // 与 feifan_api.h 同一个命名空间
 // v3.29.3-nr2 起默认开启。换新 key 让旧版（默认关闭、NVS 里存过 eapNr=0）
@@ -162,6 +123,12 @@ static volatile uint32_t eapNrEchoStale = 0;      // 因收帧超时（>100ms）
 static volatile uint32_t eapNrBootOk = 0;         // 开机抢发成功帧数
 static volatile uint32_t eapNrBootFail = 0;       // 开机抢发失败帧数
 static volatile bool eapNrBootPrimeDone = false;
+// Written in setup before the HTTP service starts.
+static const char *eapNrBootResult = "not-run";
+static uint32_t eapNrBootCheckMs = 0;
+static volatile uint32_t eapNrLastQuietGapMs = 0;
+// Independent of replay accounting, which can clear eapNrStockMs on wake.
+static volatile uint32_t eapNrLastVehicleMs = 0;
 static TaskHandle_t eapNrTaskHandle = nullptr;
 static portMUX_TYPE eapNrStateMux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -171,7 +138,9 @@ static inline void feifanEapNrNotifyWake() {
 }
 
 // 由 CAN B RX 路径调用：当总线从 >=6s 静默中恢复收到首帧时，即时唤醒独立任务抢占补发。
-static inline void feifanEapNrObserveBusActivity() {
+static inline void feifanEapNrObserveBusActivity(uint32_t previous, uint32_t now) {
+  const uint32_t gap = parkingLongGapMs(previous, now);
+  if (gap) eapNrLastQuietGapMs = gap;
   if (eapNrIdleLatched) {
     feifanEapNrNotifyWake();
   }
@@ -183,7 +152,7 @@ static void feifanEapNrLoad() {
   if (!p.begin(FEIFAN_EAP_NR_NS, true)) return;
   eapNrEnabled = p.getBool(FEIFAN_EAP_NR_KEY_ON, true);
   eapNrEnabledNvs = eapNrEnabled;
-  // 租约模式默认开：新老用户升级后自动拿到新行为，关掉则回到 180s/1800 帧/10Hz。
+  // 旧版节奏仍可读取，实际发送受同一停车上限限制。
   eapNrLeaseEnabled = p.getBool(FEIFAN_EAP_NR_KEY_LEASE, true);
   String hex = p.getString(FEIFAN_EAP_NR_KEY_HEX, "");
   const bool hasLenKey = p.isKey(FEIFAN_EAP_NR_KEY_LEN);
@@ -313,13 +282,26 @@ static bool feifanEapNrNvsSnapshot() {
   return eapNrEnabledNvs;
 }
 
-// ── 唤醒黄金窗口抢帧让锁：前 5 秒发满前 10 帧期间让灯光/座椅任务让出 TX 屏障锁 ──
+static ParkingReplayGuard parkingReplaySnapshot(uint32_t now) {
+  uint8_t raw = TESLA_GEAR_INVALID;
+  portENTER_CRITICAL(&stateMux);
+  const bool freshGear = r79FreshGearRawLocked(now, raw);
+  const ParkingReplayGuard guard = {
+      freshGear, gateParked && raw == TESLA_GEAR_P,
+      dasAutopilotStateValid && lastDASStatusMillis != 0u &&
+          now - lastDASStatusMillis <= R79_AP_DAS_FRESH_MS,
+      gateAPActive, gateSummoning || r79RemoteStartupEvidenceLocked(now),
+      eapNrLastVehicleMs};
+  portEXIT_CRITICAL(&stateMux);
+  return guard;
+}
+
+// Do not ask lighting or seat tasks to yield when parked replay is blocked.
 static bool feifanEapNrPriorityYield(uint32_t now) {
   if (!eapNrEnabled || !bannedCar || !tlsscRestoreEnabled || !eapNrFrameValid) return false;
   const uint32_t armed = eapNrArmedMs;
   if (armed == 0u || eapNrBurst >= 10u) return false;
-  if (eapNrStockMs && eapNrLastEchoOk &&
-      (uint32_t)(now - eapNrStockMs) < FEIFAN_EAP_NR_STOCK_FRESH_MS) return false;
+  if (parkingReplaySnapshot(now).block(now, FEIFAN_EAP_NR_STOCK_FRESH_MS)) return false;
   return (uint32_t)(now - armed) < FEIFAN_EAP_NR_WAKE_FAST_MS;
 }
 
@@ -351,18 +333,21 @@ static bool feifanEapNrSetLease(bool on, const char *&note) {
   return true;
 }
 
-// ── 开机最优先抢发（CAN B 初始化后、RX 任务启动前）──────────────
-// 参考 P4CAN-PureEdition eapNrBootPrime()：此时尚未收到任何 RX 帧，
-// 普通 TX 屏障尚未打开；在严格遵守总开关、车型与管理员暂停闸门下，
-// 通过 p4CanSendB 抢先将缓存的 0x331 连续入队，抢占车机启动读配置瞬间。
+// One startup check under the normal controller readiness rules.
 static void feifanEapNrBootPrime() {
   if (eapNrBootPrimeDone) return;
   eapNrBootPrimeDone = true;
-  if (!eapNrEnabled || !eapNrFrameValid) return;
-  if (!bannedCar || !tlsscRestoreEnabled) return;
-  if (activeProfileIsYl() || !activeCanBIsChassis()) return;
-  if (!twaiReady || canTxAdministrativeHold || canUsbPassive() || p4MasterKill) return;
-
+  eapNrBootCheckMs = (uint32_t)millis() - bootTime;
+  if (!eapNrEnabled) { eapNrBootResult = "disabled"; return; }
+  if (!eapNrFrameValid) { eapNrBootResult = "no-cache"; return; }
+  if (!bannedCar || !tlsscRestoreEnabled) { eapNrBootResult = "inactive"; return; }
+  if (activeProfileIsYl() || !activeCanBIsChassis()) { eapNrBootResult = "profile"; return; }
+  if (!twaiReady || canTxAdministrativeHold || canUsbPassive() || p4MasterKill) {
+    eapNrBootResult = "blocked";
+    return;
+  }
+  if (!p4CanAllRunning()) { eapNrBootResult = "can-not-ready"; return; }
+  eapNrBootResult = "no-cache";
   uint8_t frameLen = 0;
   uint8_t frameData[8] = {};
   portENTER_CRITICAL(&eapNrStateMux);
@@ -390,6 +375,7 @@ static void feifanEapNrBootPrime() {
       break;
     }
   }
+  eapNrBootResult = eapNrBootFail ? (sent ? "partial" : "failed") : "queued";
   if (sent > 0) {
     const uint32_t now = (uint32_t)millis();
     const uint32_t ts = now ? now : 1u;
@@ -434,12 +420,11 @@ static void feifanEapNrObserve331(const twai_message_t &f) {
   bool needPersist = false;
   bool wakeNow = false;
   portENTER_CRITICAL(&eapNrStateMux);
+  eapNrLastVehicleMs = now ? now : 1u;
   eapNrStockRx++;
   const uint32_t prevStockMs = eapNrStockMs;
   eapNrStockMs = now ? now : 1u;
-  // 0x331 静默 >=6s 后又出现 = 车机自己重启过（或整车重新上电）。这恰好是
-  // 「总线上必须有一条 SELF_DRIVING」的那个时刻。先落一条证据，再重开窗 ——
-  // 车机重启是最需要补帧的场景，这次重开不计入续窗预算。
+  // Signal gaps are observations, not confirmed vehicle computer resets.
   if (eapNrEnabled && prevStockMs != 0u) {
     const uint32_t gap = (uint32_t)(now - prevStockMs);
     if (eapNrLeaseEnabled && gap >= FEIFAN_EAP_NR_LEASE_RENEW_GAP_MS) {
@@ -602,7 +587,7 @@ static void feifanEapNrMaybeRearm(uint32_t now) {
   portEXIT_CRITICAL(&eapNrStateMux);
 }
 
-// ── 周期性补发：由 CAN B 任务的 service 段调用 ─────────────────
+// ── 周期性补发：由独立任务调用 ─────────────────
 static void feifanEapNrTick() {
   const uint32_t now = (uint32_t)millis();
   feifanEapNrMaybeRearm(now);
@@ -612,18 +597,14 @@ static void feifanEapNrTick() {
   if (!bannedCar || !tlsscRestoreEnabled) return;
   if (!activeCanBIsChassis()) return;
   if (!twaiReady || canTxAdministrativeHold || canUsbPassive()) return;
-  // 刻意不再要求 p4CanAllRunning()：唤醒时 CAN3/PARTY 往往还没起来，
-  // 要等三路全部 running 才补发，就等于在最需要补发的几十秒里一帧不发。
-  // 0x331 只走 CAN B，只要 twaiReady + CAN_TX_FRESH_VH 满足就该动手。
-
   // 闸门未开时首帧未发前每 15ms 快速探测抢跑，发出首帧后回退 100ms 节流。
   const uint32_t gateRetryMs = (eapNrBurst == 0u) ? 15u : 100u;
   if (eapNrGateRetryMs && (uint32_t)(now - eapNrGateRetryMs) < gateRetryMs) return;
 
-  const uint32_t windowMs = eapNrLeaseEnabled ? FEIFAN_EAP_NR_LEASE_WINDOW_MS
-                                              : FEIFAN_EAP_NR_WINDOW_MS;
-  const uint32_t maxFrames = eapNrLeaseEnabled ? FEIFAN_EAP_NR_LEASE_MAX_FRAMES
-                                               : FEIFAN_EAP_NR_MAX_FRAMES;
+  // Apply the same conservative ceiling to both stored settings without
+  // shortening the legacy scheduler's rearm interval.
+  const uint32_t windowMs = FEIFAN_EAP_NR_LEASE_WINDOW_MS;
+  const uint32_t maxFrames = FEIFAN_EAP_NR_LEASE_MAX_FRAMES;
   const uint32_t cycleMs = eapNrLeaseEnabled ? FEIFAN_EAP_NR_LEASE_CYCLE_MS
                                              : FEIFAN_EAP_NR_CYCLE_MAX_MS;
   if (eapNrArmedMs == 0) eapNrArmedMs = now ? now : 1u;
@@ -637,12 +618,9 @@ static void feifanEapNrTick() {
       eapNrCycleFrames >= FEIFAN_EAP_NR_LEASE_CYCLE_FRAMES) return;
   if (!eapNrFrameValid) { eapNrReplaySkip++; return; }
 
-  // 让位条件：车在发「而且我们的 echo 真的发出去了」才让位。
-  // 少了后半句就出事 —— 车一在发我们就停，可那会儿 echo 可能正被闸门挡着，
-  // 结果两边都不发，总线上一帧 SELF_DRIVING 都没有。
-  if (eapNrStockMs && eapNrLastEchoOk &&
-      (uint32_t)(now - eapNrStockMs) < FEIFAN_EAP_NR_STOCK_FRESH_MS)
-    return;
+  // Only restrict already scheduled periodic traffic. Do not reset the
+  // previous deadlines or budgets when the car returns to Park.
+  if (parkingReplaySnapshot(now).block(now, FEIFAN_EAP_NR_STOCK_FRESH_MS)) return;
 
   // 租约模式：按已发帧数走稀疏节奏（200ms → 2s → 5s），不再固定 10 Hz。
   // 老模式：唤醒后前 5 秒 20 Hz 抢占，之后回到 10 Hz。
@@ -706,6 +684,17 @@ static void feifanEapNrTask(void *) {
 
 static String feifanEapNrConfigJson() {
   String j = "{";
+  const uint32_t sampledAt = (uint32_t)millis();
+  const char *parkBlock = parkingReplaySnapshot(sampledAt).block(
+      sampledAt, FEIFAN_EAP_NR_STOCK_FRESH_MS);
+  j += "\"bootResult\":\""; j += eapNrBootResult;
+  j += "\",\"bootCheckMs\":"; j += String((unsigned long)eapNrBootCheckMs);
+  j += ",\"bootOk\":"; j += String((unsigned long)eapNrBootOk);
+  j += ",\"bootFail\":"; j += String((unsigned long)eapNrBootFail);
+  j += ",\"moduleUptimeS\":"; j += String((unsigned long)((sampledAt - bootTime) / 1000u));
+  j += ",\"moduleReset\":\""; j += resetReasonName(esp_reset_reason());
+  j += "\",\"lastQuietGapMs\":"; j += String((unsigned long)eapNrLastQuietGapMs);
+  j += ",\"parkBlock\":\""; j += parkBlock ? parkBlock : ""; j += "\",";
   j += "\"enabled\":"; j += eapNrEnabled ? "true" : "false";
   j += ",\"prereq\":";  // 页面据此提示「还要开哪两个开关」
   j += (bannedCar && tlsscRestoreEnabled) ? "true" : "false";
@@ -747,14 +736,11 @@ static String feifanEapNrConfigJson() {
   j += "\",\"profileOk\":"; j += (activeCanBIsChassis() && !activeProfileIsYl()) ? "true" : "false";
   j += ",\"lastEchoOk\":"; j += eapNrLastEchoOk ? "true" : "false";
   j += ",\"wakeRearms\":"; j += String((unsigned long)eapNrWakeRearms);
-  // 窗口剩余秒数：页面据此显示「补发中 12s / 已结束」，比看 burst 直观。
-  // 租约模式下窗口/上限跟着切换，页面不用另算。
+  // Report the effective ceiling, including for legacy configurations.
   {
     const uint32_t nowMs = (uint32_t)millis();
-    const uint32_t winMs = eapNrLeaseEnabled ? FEIFAN_EAP_NR_LEASE_WINDOW_MS
-                                             : FEIFAN_EAP_NR_WINDOW_MS;
-    const uint32_t maxFr = eapNrLeaseEnabled ? FEIFAN_EAP_NR_LEASE_MAX_FRAMES
-                                             : FEIFAN_EAP_NR_MAX_FRAMES;
+    const uint32_t winMs = FEIFAN_EAP_NR_LEASE_WINDOW_MS;
+    const uint32_t maxFr = FEIFAN_EAP_NR_LEASE_MAX_FRAMES;
     uint32_t left = 0;
     if (eapNrArmedMs != 0u &&
         (uint32_t)(nowMs - eapNrArmedMs) <= winMs)

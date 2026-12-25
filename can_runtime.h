@@ -762,7 +762,7 @@ static void canTaskTwai(void* arg) {
       }
       lastCanBFrameMs = frameNow;
       canRxObserve(CAN_RX_BUS_VH, frameNow);
-      feifanEapNrObserveBusActivity();
+      feifanEapNrObserveBusActivity(previousCanBFrameMs, frameNow);
       if (!f.extd && !f.rtr)
         preheatRuntimeIngestPhysical(p4CanBusB(), f.identifier, f.data_length_code, f.data);
       // Only standard 11-bit DATA frames may reach Tesla decoders or TX paths.
