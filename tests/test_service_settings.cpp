@@ -3,7 +3,8 @@
 #include <cstring>
 #include <initializer_list>
 using portMUX_TYPE=int;using esp_err_t=int;
-constexpr int portMUX_INITIALIZER_UNLOCKED=0,pdTRUE=1,ESP_OK=0,ESP_ERR_INVALID_STATE=-1;
+constexpr int portMUX_INITIALIZER_UNLOCKED=0,pdTRUE=1,ESP_ERR_INVALID_STATE=-1;
+[[maybe_unused]] constexpr int ESP_OK=0;
 constexpr uint8_t P4_BODY=0;
 #define pdMS_TO_TICKS(x) (x)
 int canTxBarrierMutex=1;bool held=false,canTxAdministrativeHold=false,twaiReady=true,passive=false,ready=true,admission=true,fresh=true;

@@ -265,6 +265,10 @@ static void lightingEapOverrideClear();
 #ifndef P4_TLSSC_NR_PRIORITY_YIELD
 #define P4_TLSSC_NR_PRIORITY_YIELD(nowMs) feifanEapNrPriorityYield(nowMs)
 #endif
+#ifndef P4_LIGHTING_REPLAY_TURN
+#define P4_LIGHTING_REPLAY_TURN(dir, nowMs) \
+  requestBlinkerTx((dir), BLINKER_TX_SOURCE_S3XY_PURE, (nowMs), (nowMs))
+#endif
 static bool countryOverrideSetLabEnabledWithBarrier(bool enabled, bool persist = false);
 static bool isaSuppressionControlSnapshot();
 static void isaSuppressionControlSnapshot(bool &enabledOut,

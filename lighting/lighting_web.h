@@ -23,6 +23,8 @@ static void httpLightingStats(){
   const bool doorHazard=lightingDoorHazard;
   const uint8_t turnHazardMode=lightingTurnHazardMode;
   const bool autoHazardActive=lightingState.autoHazardActive;
+  const uint32_t hazardBtnToggles=lightingState.hazardBtnToggleCount;
+  const uint32_t turnReplayCount=lightingState.turnReplayCount;
   const bool tempEapActive=lightingEapActiveNow();
   const uint8_t eapMode=lightingCurrentEapMode();
   const bool rearFogBurstActive=lightingState.rearFogBurstEdges>0u||(lightingPilotMode==4u&&lightingState.rearFogContinuousActive);
@@ -85,6 +87,8 @@ static void httpLightingStats(){
   jw.boolean("doorHazard",doorHazard);
   jw.u32("turnHazardMode",turnHazardMode);
   jw.boolean("autoHazardActive",autoHazardActive);
+  jw.u32("hazardBtnToggles",hazardBtnToggles);
+  jw.u32("turnReplayCount",turnReplayCount);
   jw.boolean("tempEapActive",tempEapActive);
   jw.u32("eapMode",eapMode);
   jw.boolean("rearFogBurstActive",rearFogBurstActive);
@@ -258,6 +262,8 @@ static String lightingConfigJson(){
   const bool doorHazard=lightingDoorHazard;
   const uint8_t turnHazardMode=lightingTurnHazardMode;
   const bool autoHazardActive=lightingState.autoHazardActive;
+  const uint32_t hazardBtnToggles=lightingState.hazardBtnToggleCount;
+  const uint32_t turnReplayCount=lightingState.turnReplayCount;
   const bool tempEapActive=lightingEapActiveNow();
   const uint8_t eapMode=lightingCurrentEapMode();
   const bool rearFogBurstActive=lightingState.rearFogBurstEdges>0u||(lightingPilotMode==4u&&lightingState.rearFogContinuousActive);
@@ -273,7 +279,7 @@ static String lightingConfigJson(){
   jw.boolean("hornPulse",hornPulse);jw.boolean("hornPulseActive",hornPulseActive);
   jw.boolean("reverseHazard",reverseHazard);jw.boolean("hardBrakeHazard",hardBrakeHazard);
   jw.boolean("doorHazard",doorHazard);jw.u32("turnHazardMode",turnHazardMode);
-  jw.boolean("autoHazardActive",autoHazardActive);
+  jw.boolean("autoHazardActive",autoHazardActive);jw.u32("hazardBtnToggles",hazardBtnToggles);jw.u32("turnReplayCount",turnReplayCount);
   jw.boolean("tempEapActive",tempEapActive);jw.u32("eapMode",eapMode);
   jw.boolean("rearFogBurstActive",rearFogBurstActive);jw.boolean("rearFogLampOn",rearFogLampOn);
   jw.boolean("rearFogTemplateReady",rearFogTemplateReady);jw.boolean("highBeamTemplateReady",highBeamTemplateReady);

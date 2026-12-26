@@ -1853,6 +1853,9 @@ static inline void lightingMaintClearPure(LightingMaintPure &s) {
 
 static constexpr uint8_t LIGHTING_3C2_HORN_MUX0 = 0u;
 static constexpr uint8_t LIGHTING_3C2_HORN_MASK = 0x04u;
+static constexpr uint8_t LIGHTING_3C2_HAZARD_BTN_MASK = 0x08u; // byte0 bit3: VCLEFT_hazardButtonPressed
+static constexpr uint8_t LIGHTING_3F5_HAZARD_BUTTON = 1u;      // 0x3F5 VCFRONT_hazardLightRequest: BUTTON
+static constexpr uint8_t LIGHTING_3F5_HAZARD_DAS = 7u;         // 0x3F5 VCFRONT_hazardLightRequest: DAS
 static constexpr uint32_t LIGHTING_HORN_FLASH_HALF_MS = 70u;
 static constexpr uint32_t LIGHTING_HORN_STALE_MS = 600u;
 

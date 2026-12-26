@@ -35,6 +35,7 @@ struct FeifanBodySnapshot {
   bool turnLeftOn = false;
   bool turnRightOn = false;
   bool hazardOn = false;
+  uint8_t hazardSource = 0;
 };
 FeifanBodySnapshot feifanBodySnapshot() { return FeifanBodySnapshot{}; }
 

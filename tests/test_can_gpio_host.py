@@ -10,7 +10,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 web = (ROOT / 'web_api.h').read_text()
-ino = (ROOT / (ROOT.name + '.ino')).read_text()
+ino = next(ROOT.glob('*.ino')).read_text()
 fault = ino[ino.index('  if (!p4CanGpioValid) {'):ino.index('  P4CAN_SERIAL_PRINTLN("Driver-wake')]
 block = web[web.index('// CAN GPIO configuration:'):web.index('// End CAN GPIO configuration.')]
 NVS = r'''

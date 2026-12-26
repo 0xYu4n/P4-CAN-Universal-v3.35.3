@@ -24,6 +24,7 @@ struct FeifanBodySnapshot {
   bool mirrorsFolded;
   uint8_t mirrorFoldRaw;
   bool lowBeamOn, highBeamOn, frontFogOn, hazardOn;
+  uint8_t hazardSource; // 0x3F5 d0[7:4]: 0=NONE, 1=BUTTON, 5=CRASH, 6=ALARM, 7=DAS
   bool turnLeftOn, turnRightOn;
   int16_t steeringDeciDeg; // 0.1 deg, +left or +right per car calibration (magnitude used for cornering)
 };
@@ -83,7 +84,8 @@ static inline void feifanBodyObserve(uint8_t bus, uint16_t id, uint8_t dlc,
     if (id == 0x3F5u && dlc >= 6u) {
       const uint8_t indL = data[0] & 0x03u;
       const uint8_t indR = (data[0] >> 2) & 0x03u;
-      const bool haz = ((data[0] >> 4) & 0x0Fu) != 0u;
+      const uint8_t hazSrc = (data[0] >> 4) & 0x0Fu;
+      const bool haz = (hazSrc != 0u);
       const bool lowOn = ((data[3] >> 6) & 0x03u) == 1u;
       const bool hiOn = (data[4] & 0x30u) != 0u;
       // 注意：实车静止关灯时 data[5] 稳态常为 0x04（bit2=1），避免将 ((data[5]>>2)&3)==1 误判为前雾灯开启
@@ -94,6 +96,7 @@ static inline void feifanBodyObserve(uint8_t bus, uint16_t id, uint8_t dlc,
       ffBodyState.turnLeftOn = (indL != 0u);
       ffBodyState.turnRightOn = (indR != 0u);
       ffBodyState.hazardOn = haz;
+      ffBodyState.hazardSource = hazSrc;
       ffBodyState.lowBeamOn = lowOn;
       ffBodyState.highBeamOn = hiOn;
       ffBodyState.frontFogOn = fogOn;
@@ -148,6 +151,7 @@ static inline void feifanBodyExpire(FeifanBodySnapshot &s, uint32_t now) {
   if (!s.valid3F5 || now - s.last3F5Ms > freshMs) {
     s.valid3F5 = s.lowBeamOn = s.highBeamOn = s.frontFogOn = false;
     s.hazardOn = s.turnLeftOn = s.turnRightOn = false;
+    s.hazardSource = 0u;
   }
   if (!s.valid129 || now - s.last129Ms > freshMs) {
     s.valid129 = false;

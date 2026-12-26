@@ -25,10 +25,14 @@ jobs:
           /tmp/test_drive_extra_host
           g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -I . tests/test_scroll_gear_host.cpp -o /tmp/test_scroll_gear_host
           /tmp/test_scroll_gear_host
-          for test in lighting_runtime away_park_host parking_replay_guard extensions_pure service_settings summon_range_pure; do
+          for test in lighting_runtime away_park_host parking_replay_guard extensions_pure service_settings summon_range_pure can_task_diagnostics; do
             g++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-function -I . "tests/test_${test}.cpp" -o "/tmp/test_${test}"
             "/tmp/test_${test}"
           done
+          python3 tests/test_feature_settings_save.py
+          python3 tests/test_wifi_ap_storage.py
+          node tests/test_home_telemetry.js
+          python3 -c "import re, subprocess, tempfile; html=open('dashboard_source.html', encoding='utf-8').read(); scripts=re.findall(r'<script[^>]*>(.*?)</script>', html, re.S); [subprocess.run(['node','--check', (lambda s: (tf:=tempfile.NamedTemporaryFile('w',suffix='.js',delete=False), tf.write(s), tf.close(), tf.name)[3])(s)], check=True) for s in scripts if s.strip()]; print('All inline scripts OK')"
 
       - name: Rebuild embedded dashboard
         run: |

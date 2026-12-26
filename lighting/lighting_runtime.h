@@ -10,6 +10,9 @@
 #ifndef P4_LIGHTING_BODY_TX_SUPPORTED
 #define P4_LIGHTING_BODY_TX_SUPPORTED() (true)
 #endif
+#ifndef P4_LIGHTING_REPLAY_TURN
+#define P4_LIGHTING_REPLAY_TURN(dir, nowMs) (false)
+#endif
 
 // Lighting & Rear Fog Pilot features on BODY (and CHASSIS brake/status RX).
 struct LightingTemplate {
@@ -36,8 +39,19 @@ struct LightingRuntime {
   uint32_t carPushMs=0, beam5Ms=0, beam6Ms=0;
   bool dynSent=false, horn3e9Sent=false, autoHazardSent=false, autoHazardActive=false;
   uint32_t revHazardHoldUntilMs=0, hardBrakeHazardUntilMs=0;
+  uint32_t hazardReleaseStartMs=0, hazardReleaseUntilMs=0;
   LightingHazardPriority hazardPriority={};
   uint32_t turnInputMs=0;
+  uint8_t turnInputDir=0; // 0=none, 1=left, 2=right
+  uint8_t pendingTurnReplayDir=0;
+  uint32_t pendingTurnReplayAtMs=0, pendingTurnReplayExpireMs=0;
+  // 原车手动双闪（0x3F5 hazardSource==1）：通过 0x3C2 MUX0 Byte0 Bit3 (0x08) 跟帧单发模拟按车顶双闪按钮
+  uint8_t hazardBtnShotsLeft=0, hazardBtnRetriesLeft=0;
+  bool hazardBtnFollowPending=false;
+  uint32_t hazardBtnRetryAtMs=0, lastHazardBtnToggleMs=0;
+  bool manualHazardWaitingRestore=false, manualHazardClearing=false;
+  uint32_t manualHazardClearSinceMs=0, manualHazardLastIdleMs=0;
+  uint32_t hazardBtnToggleCount=0, turnReplayCount=0;
   bool strobeReleaseNeeded=false, lastStrobePullSent=false;
   bool lastHornPullSent=false;
   uint8_t rearFogBurstEdges=0;
@@ -454,6 +468,7 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
           lightingHornDiag.echoFrames++;
         }else if(hornMux0){
           s.vcleftMux0.valid=true;s.vcleftMux0.ms=ms;s.vcleftMux0.dlc=8;memcpy(s.vcleftMux0.data,data,8);
+          if(s.hazardBtnShotsLeft>0u)s.hazardBtnFollowPending=true;
           lightingHornDiagObservePure(lightingHornDiag,hornPressed,data,ms);
           lightingHornFlashObservePure(s.horn,lightingHornFlash,hornPressed,true,ms);
           lightingHornPulseObservePure(s.hornPulse,lightingHornPulse||s.hornPulseTestUntilMs!=0u,hornPressed,true,ms);
@@ -463,10 +478,15 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
         const bool hbPressedRaw=lightingVcleftHighBeamBtnPure(data,dlc,hbMux1);
         const bool vcEcho=hbMux1&&s.vcleftMux1.sent&&lightingAgeOkPure(ms,s.vcleftMux1.sentMs,199u)&&
             memcmp(data,s.vcleftMux1.last,8)==0;
-        if(hbMux1&&!vcEcho&&activeTurnSignalVariant!=TURN_SIGNAL_STALK){
+        if(hbMux1&&!vcEcho){
           // VCLEFT MUX1 switch value 2 is pressed; ignore SNA and OFF.
-          if(vcleftLeftButtonPure(data)==2u||vcleftRightButtonPure(data)==2u)
+          const uint8_t lBtn=vcleftLeftButtonPure(data), rBtn=vcleftRightButtonPure(data);
+          if(lBtn==2u||rBtn==2u){
             s.turnInputMs=ms?ms:1u;
+            s.turnInputDir=(lBtn==2u)?1u:2u;
+          }
+        }
+        if(hbMux1&&!vcEcho&&activeTurnSignalVariant!=TURN_SIGNAL_STALK){
           s.vcleftMux1.valid=true;s.vcleftMux1.ms=ms;s.vcleftMux1.dlc=8;memcpy(s.vcleftMux1.data,data,8);
           lightingSyncApGestures(s,ap);
           const bool edge=hbPressedRaw&&!s.beamButtonDown;
@@ -560,8 +580,8 @@ static void lightingObserve(uint8_t bus,uint32_t id,uint8_t dlc,const uint8_t *d
         if(stalk){
           s.stalkAccepted++;
           const uint8_t turn=data[2]&15u;
-          if(activeTurnSignalVariant==TURN_SIGNAL_STALK&&
-             (turn==2u||turn==4u||turn==6u||turn==8u))s.turnInputMs=ms?ms:1u;
+          if(turn==2u||turn==4u){s.turnInputMs=ms?ms:1u;s.turnInputDir=1u;}
+          else if(turn==6u||turn==8u){s.turnInputMs=ms?ms:1u;s.turnInputDir=2u;}
           // 计数器基线只跟随「不是我方回环」的帧：首帧建立、车端跳计数时的
           // 自愈都靠这一条，否则基线一旦落后就再也认不出车端帧。
           if(!ringHit||carCounter){s.stalkSccmCounter=counter;s.stalkSccmCounterValid=true;}
@@ -623,19 +643,27 @@ static void lightingService(){
   bool vcleftNextSent=false,vcleftNextPull=false;
   CanFrame vcleftMux0Out={};vcleftMux0Out.bus=P4_BODY;bool sendVcleftMux0=false;
   bool vcleftMux0NextSent=false,vcleftMux0NextLevel=false,vcleftMux0RelStep=false;
+  bool vcleftMux0HazardStep=false;
   CanFrame fogOut={};fogOut.bus=P4_BODY;bool sendFog=false;
   uint8_t stalkCounter=0,bodyCounter=0;
   bool requested=false,autoHazardWant=false,wantRearFogOn=false,isBurstEdge=false,horn3e9Next=false,fogHoldOffStep=false;
   bool extBodyNext=false,wantFrontFogOn=false,touchFrontFog=false,cornerHoldOffStep=false;
   bool frontFogStrobeStep=false,frontFogStrobeRelease=false,touchRearFog=false;
   bool toggleTempEapReq=false,toggleTempEapTarget=false,togglePersistEapReq=false;
+  uint8_t replayTurnDir=0;
   portENTER_CRITICAL(&lightingSettingsMux);
   auto &s=lightingState;
   if(s.epoch!=epoch){s=LightingRuntime{};s.epoch=epoch;}
   if(!transport){
     s.run={};s.train={};s.dynamic={};s.dynSent=false;s.horn3e9Sent=false;
-    s.hazardPriority={};s.turnInputMs=0u;
+    s.hazardPriority={};s.turnInputMs=0u;s.turnInputDir=0u;
+    s.pendingTurnReplayDir=0u;s.pendingTurnReplayAtMs=0u;s.pendingTurnReplayExpireMs=0u;
+    s.hazardBtnShotsLeft=0u;s.hazardBtnRetriesLeft=0u;s.hazardBtnFollowPending=false;
+    s.hazardBtnRetryAtMs=0u;s.lastHazardBtnToggleMs=0u;
+    s.manualHazardWaitingRestore=false;s.manualHazardClearing=false;
+    s.manualHazardClearSinceMs=0u;s.manualHazardLastIdleMs=0u;
     s.autoHazardSent=false;s.autoHazardActive=false;s.revHazardHoldUntilMs=0u;s.hardBrakeHazardUntilMs=0u;
+    s.hazardReleaseStartMs=0u;s.hazardReleaseUntilMs=0u;
     s.extBody3e9Sent=false;s.extStalk249Sent=false;s.vcleft3c2Sent=false;s.lastVcleftPullSent=false;
     s.vcleftMux0Sent=false;s.lastVcleftMux0Level=false;s.vcleftMux0EchoPending=false;s.hornFollowPending=false;
     lightingHs2ResetPure(s.hs2);s.strobeReleaseNeeded=false;
@@ -702,11 +730,126 @@ static void lightingService(){
         ((lightingReverseHazard&&s.revHazardHoldUntilMs!=0u)?LIGHTING_HAZARD_REVERSE:0u);
     const bool lampsFresh=bodySnap.valid3F5&&lightingAgeOkPure(now,bodySnap.last3F5Ms,500u);
     const bool singleTurn=lampsFresh&&!bodySnap.hazardOn&&(bodySnap.turnLeftOn!=bodySnap.turnRightOn);
-    const bool turn=singleTurn||blinkerBusy||lightingAgeOkPure(now,s.turnInputMs,300u);
-    const bool idle=lampsFresh&&!bodySnap.hazardOn&&!bodySnap.turnLeftOn&&!bodySnap.turnRightOn;
+    const bool turnInputFresh=s.turnInputMs!=0u&&lightingAgeOkPure(now,s.turnInputMs,300u);
+    const bool turn=singleTurn||blinkerBusy||turnInputFresh;
+    const bool hazardReleasingNow=(s.hazardReleaseUntilMs!=0u&&(int32_t)(now-s.hazardReleaseUntilMs)<0);
+    const bool idle=lampsFresh&&!bodySnap.hazardOn&&!bodySnap.turnLeftOn&&!bodySnap.turnRightOn&&
+        !hazardReleasingNow&&s.pendingTurnReplayDir==0u;
+    const bool prevAutoHazard=s.autoHazardActive;
     const bool normalHazard=lightingHazardStepPure(s.hazardPriority,sources,lightingTurnHazardMode,turn,idle,now)!=0u;
     const bool emergency=lightingHardBrakeHazard&&s.hardBrakeHazardUntilMs!=0u;
     autoHazardWant=normalHazard||emergency||eapAckHazard;
+    if(autoHazardWant){
+      s.hazardReleaseStartMs=0u;
+      s.hazardReleaseUntilMs=0u;
+      s.pendingTurnReplayDir=0u;
+    }else if(prevAutoHazard||s.autoHazardSent){
+      // 双闪从 ON -> OFF 时连发 ~220ms 释放帧（0x3E9 d0 bits3..2 = 0），确保 VCFRONT 可靠退出双闪
+      if(s.hazardReleaseUntilMs==0u){
+        s.hazardReleaseStartMs=now?now:1u;
+        const uint32_t until=now+220u;
+        s.hazardReleaseUntilMs=until?until:1u;
+      }
+      // 若本次取消由转向灯输入触发且车端因双闪开启吞掉了按键，待双闪释放后自动补发一次该方向转向灯
+      if((lightingTurnHazardMode==1u||lightingTurnHazardMode==2u)&&
+         turnInputFresh&&s.turnInputDir!=0u&&!singleTurn&&s.pendingTurnReplayDir==0u){
+        s.pendingTurnReplayDir=s.turnInputDir;
+        const uint32_t at=now+180u;
+        const uint32_t exp=now+600u;
+        s.pendingTurnReplayAtMs=at?at:1u;
+        s.pendingTurnReplayExpireMs=exp?exp:1u;
+      }
+    }
+    if(!autoHazardWant&&s.hazardReleaseUntilMs!=0u){
+      const bool minReleaseDone=s.hazardReleaseStartMs!=0u&&(uint32_t)(now-s.hazardReleaseStartMs)>=80u;
+      if((int32_t)(now-s.hazardReleaseUntilMs)>=0||(minReleaseDone&&lampsFresh&&!bodySnap.hazardOn)){
+        s.hazardReleaseStartMs=0u;
+        s.hazardReleaseUntilMs=0u;
+      }
+    }
+    // 原车手动双闪（0x3F5 hazardSource==1）：打转向时跟帧单发 1 帧 0x3C2 MUX0 (0x08) 关双闪，
+    // 紧贴原车 0x3C2 帧发出、由下一个原车 0x00 帧自然结束，只产生唯一一次干净单边沿（绝不反复开关）；
+    // 若 260ms 后仍未熄灭则最多自动重试 1 次。双闪熄灭后自动补发用户按下的转向灯。
+    const bool manualHazardActiveNow=lampsFresh&&bodySnap.hazardOn&&bodySnap.hazardSource==LIGHTING_3F5_HAZARD_BUTTON;
+    const bool hazardBtnBusy=(s.hazardBtnShotsLeft>0u);
+    const bool hazardBtnCooldown=(s.lastHazardBtnToggleMs!=0u&&(uint32_t)(now-s.lastHazardBtnToggleMs)<600u);
+    if((lightingTurnHazardMode==1u||lightingTurnHazardMode==2u)&&!autoHazardWant&&manualHazardActiveNow&&
+       turnInputFresh&&s.turnInputDir!=0u&&!singleTurn&&!hazardBtnBusy&&!hazardBtnCooldown){
+      s.hazardBtnShotsLeft=1u;
+      s.hazardBtnRetriesLeft=1u;
+      s.hazardBtnFollowPending=(s.vcleftMux0.valid&&(uint32_t)(now-s.vcleftMux0.ms)<=15u);
+      const uint32_t retryAt=now+260u;
+      s.hazardBtnRetryAtMs=retryAt?retryAt:1u;
+      s.lastHazardBtnToggleMs=now?now:1u;
+      s.pendingTurnReplayDir=s.turnInputDir;
+      const uint32_t at=now+120u;
+      const uint32_t exp=now+850u;
+      s.pendingTurnReplayAtMs=at?at:1u;
+      s.pendingTurnReplayExpireMs=exp?exp:1u;
+      if(lightingTurnHazardMode==2u){
+        s.manualHazardWaitingRestore=true;
+        s.manualHazardClearing=false;
+      }else{
+        s.manualHazardWaitingRestore=false;
+        s.manualHazardClearing=false;
+      }
+    }
+    // 关闭手动双闪重试检查：已熄灭则立刻清零重试；若 260ms 后仍亮着且还有重试额度则再跟帧补发 1 帧
+    if(s.hazardBtnRetriesLeft>0u){
+      if(!manualHazardActiveNow){
+        s.hazardBtnRetriesLeft=0u;
+        s.hazardBtnRetryAtMs=0u;
+      }else if(s.hazardBtnShotsLeft==0u&&s.hazardBtnRetryAtMs!=0u&&(int32_t)(now-s.hazardBtnRetryAtMs)>=0){
+        s.hazardBtnRetriesLeft--;
+        s.hazardBtnRetryAtMs=0u;
+        s.hazardBtnShotsLeft=1u;
+        s.hazardBtnFollowPending=(s.vcleftMux0.valid&&(uint32_t)(now-s.vcleftMux0.ms)<=15u);
+        s.lastHazardBtnToggleMs=now?now:1u;
+      }
+    }
+    if(s.pendingTurnReplayDir!=0u){
+      const bool hazardBtnDone=(s.hazardBtnShotsLeft==0u);
+      if(singleTurn||(s.pendingTurnReplayExpireMs!=0u&&(int32_t)(now-s.pendingTurnReplayExpireMs)>=0)){
+        s.pendingTurnReplayDir=0u;
+      }else if(!autoHazardWant&&s.hazardReleaseUntilMs==0u&&hazardBtnDone&&
+               (!lampsFresh||!bodySnap.hazardOn)&&
+               (int32_t)(now-s.pendingTurnReplayAtMs)>=0){
+        replayTurnDir=s.pendingTurnReplayDir;
+        s.pendingTurnReplayDir=0u;
+        s.turnReplayCount++;
+        // 延长输入保活，防止模式 2 在补发转向灯尚未回报 0x3F5 的 100ms 间隙内误恢复双闪
+        s.turnInputMs=now?now:1u;
+      }
+    }
+    // 模式 2 手动双闪自动恢复：转向灯彻底熄灭满 1200ms 后再跟帧单发 1 帧双闪键恢复
+    if(s.manualHazardWaitingRestore){
+      if(lightingTurnHazardMode!=2u){
+        s.manualHazardWaitingRestore=false;s.manualHazardClearing=false;
+      }else if(s.hazardBtnShotsLeft==0u&&s.hazardBtnRetriesLeft==0u&&s.pendingTurnReplayDir==0u&&!hazardBtnCooldown){
+        if(manualHazardActiveNow){
+          // 车主已自行按回双闪，退出等待
+          s.manualHazardWaitingRestore=false;s.manualHazardClearing=false;
+        }else if(turn){
+          s.manualHazardClearing=false;
+        }else{
+          const bool manualIdle=lampsFresh&&!bodySnap.hazardOn&&!bodySnap.turnLeftOn&&!bodySnap.turnRightOn;
+          if(!manualIdle){
+            s.manualHazardClearing=false;
+          }else if(!s.manualHazardClearing||(uint32_t)(now-s.manualHazardLastIdleMs)>500u){
+            s.manualHazardClearing=true;
+            s.manualHazardClearSinceMs=now;
+          }else if((uint32_t)(now-s.manualHazardClearSinceMs)>=LIGHTING_TURN_CLEAR_MS){
+            s.manualHazardWaitingRestore=false;
+            s.manualHazardClearing=false;
+            s.hazardBtnShotsLeft=1u;
+            s.hazardBtnFollowPending=(s.vcleftMux0.valid&&(uint32_t)(now-s.vcleftMux0.ms)<=15u);
+            s.lastHazardBtnToggleMs=now?now:1u;
+          }
+          if(manualIdle)s.manualHazardLastIdleMs=now;
+        }
+      }
+    }
+    const bool hazardReleasing=(!autoHazardWant&&s.hazardReleaseUntilMs!=0u);
     s.autoHazardActive=autoHazardWant;
     bool fresh=false,lit=false,cancel=false;
     lightingBeamReportPure(now,s.beam6Ms,s.beam6,s.beam5Ms,s.beam5,fresh,lit,cancel,s.beamD4,s.beam5Ms!=0u);
@@ -802,7 +945,7 @@ static void lightingService(){
     const bool bodyReleaseNow=(!bodyStrobeActive&&(s.extBody3e9Sent||s.horn3e9Sent||(!isStalkCar&&(s.strobeReleaseNeeded||s.ext.releaseNeeded||s.horn.releaseNeeded))));
     const bool bodyFlipped=(bodyStrobeActive&&(bodyStrobeLevel!=s.lastBodyStrobePullSent||!s.extBody3e9Sent));
     if(s.body.valid&&lightingAgeOkPure(now,s.body.ms,3000u)&&(bodyFlipped||bodyReleaseNow||uint32_t(now-s.lastBodyAttempt)>=20u)&&
-       (beam||requested||s.dynSent||autoHazardWant||s.autoHazardSent||bodyStrobeActive||bodyReleaseNow)){
+       (beam||requested||s.dynSent||autoHazardWant||s.autoHazardSent||hazardReleasing||bodyStrobeActive||bodyReleaseNow)){
       sendBody=true;bodyOut.can_id=0x3e9u;bodyOut.can_dlc=8;memcpy(bodyOut.data,s.body.data,8);
       if(requested)lightingApplyDynamicBrakePure(bodyOut.data,true);
       // On release send the original request unchanged, including stock hazards.
@@ -873,6 +1016,18 @@ static void lightingService(){
           ?(uint8_t)(vcleftMux0Out.data[0]|LIGHTING_3C2_HORN_MASK)
           :(uint8_t)(vcleftMux0Out.data[0]&~LIGHTING_3C2_HORN_MASK);
         vcleftMux0NextSent=hornPulseActive;vcleftMux0NextLevel=wantHornOn;vcleftMux0RelStep=hornPulseRelease;
+        s.lastVcleftMux0Attempt=now;
+      }
+    }else if(s.vcleftMux0.valid&&lightingAgeOkPure(now,s.vcleftMux0.ms,1500u)&&s.hazardBtnShotsLeft>0u){
+      // B3-b) 跟帧单发 1 帧车顶双闪按键（0x3C2 MUX0 Byte0 Bit3 = 0x08），独占下个原车 0x00 前的 ~35ms 窗口
+      const bool followReady=s.hazardBtnFollowPending||((uint32_t)(now-s.vcleftMux0.ms)<=15u);
+      if(followReady){
+        sendVcleftMux0=true;vcleftMux0Out.can_id=LIGHTING_ID_VCLEFT_SWITCH;
+        vcleftMux0Out.can_dlc=8;
+        memcpy(vcleftMux0Out.data,s.vcleftMux0.data,8);
+        vcleftMux0Out.data[0]=(uint8_t)(vcleftMux0Out.data[0]|LIGHTING_3C2_HAZARD_BTN_MASK);
+        vcleftMux0HazardStep=true;
+        s.hazardBtnFollowPending=false;
         s.lastVcleftMux0Attempt=now;
       }
     }
@@ -1011,6 +1166,9 @@ static void lightingService(){
   if(toggleTempEapReq){
     lightingApplyEapRuntime(toggleTempEapTarget,now,false);
   }
+  if(replayTurnDir!=0u){
+    (void)P4_LIGHTING_REPLAY_TURN(replayTurnDir,now);
+  }
   if(sendBody){
     const esp_err_t result=p4CanSendFrame(&bodyOut);
     portENTER_CRITICAL(&lightingSettingsMux);
@@ -1038,10 +1196,15 @@ static void lightingService(){
       lightingTxOk++;
       s.vcleftMux0.sent=true;s.vcleftMux0.sentMs=now;memcpy(s.vcleftMux0.last,vcleftMux0Out.data,8);
       s.vcleftMux0EchoPending=true;
-      s.vcleftMux0Sent=vcleftMux0NextSent;s.lastVcleftMux0Level=vcleftMux0NextLevel;
-      if(vcleftMux0RelStep)s.hornPulse.releaseNeeded=false;
-      lightingHornDiag.txOk++;
-    }else{lightingTxFail++;lightingHornDiag.txFail++;}
+      if(vcleftMux0HazardStep){
+        if(s.hazardBtnShotsLeft>0u)s.hazardBtnShotsLeft--;
+        s.hazardBtnToggleCount++;
+      }else{
+        s.vcleftMux0Sent=vcleftMux0NextSent;s.lastVcleftMux0Level=vcleftMux0NextLevel;
+        if(vcleftMux0RelStep)s.hornPulse.releaseNeeded=false;
+        lightingHornDiag.txOk++;
+      }
+    }else{lightingTxFail++;if(!vcleftMux0HazardStep)lightingHornDiag.txFail++;}
     portEXIT_CRITICAL(&lightingSettingsMux);
   }
   if(sendStalk){

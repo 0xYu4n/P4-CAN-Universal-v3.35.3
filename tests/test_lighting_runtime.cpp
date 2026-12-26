@@ -34,6 +34,7 @@ struct FeifanBodySnapshot{
   bool mirrorsFolded=false;
   uint8_t mirrorFoldRaw=0;
   bool lowBeamOn=false,highBeamOn=false,frontFogOn=false,hazardOn=false;
+  uint8_t hazardSource=0;
   bool turnLeftOn=false,turnRightOn=false;
   int16_t steeringDeciDeg=0;
 };
@@ -41,6 +42,8 @@ static FeifanBodySnapshot bodyData;
 static FeifanBodySnapshot feifanBodySnapshot(){return bodyData;}
 #include "fakes/eap_settings_fake.h"
 #include "runtime_gate_pure.h"
+uint8_t replayedTurnDir=0;uint32_t replayedTurnCount=0;
+#define P4_LIGHTING_REPLAY_TURN(dir, nowMs) (replayedTurnDir=(dir), replayedTurnCount++, true)
 #include "lighting/lighting_runtime.h"
 struct String:std::string{using std::string::string;String(std::string s):std::string(s){}int toInt()const{return std::atoi(c_str());}};
 struct{std::map<std::string,String> args;int status=0;bool hasArg(const char*k){return args.count(k);}String arg(const char*k){return args[k];}void send(int code,const char*,const String&){status=code;}}server;
@@ -283,4 +286,55 @@ int main(){
  assert(!lightingHazardStepPure(h,1,2,true,false,0xfffffe00u));
  for(unsigned i=0;i<1200;i+=400)assert(!lightingHazardStepPure(h,1,2,false,true,0xffffff00u+i));
  assert(lightingHazardStepPure(h,1,2,false,true,0xffffff00u+1200)==1);
+
+ // 双闪中按下方向盘左转按键（被 VCFRONT 吞掉）→ 连续发送 0x3E9 释放帧并在双闪熄灭后自动补发左转向灯
+ reset();replayedTurnDir=0;replayedTurnCount=0;
+ lightingDoorHazard=true;lightingTurnHazardMode=2;activeTurnSignalVariant=2;
+ bodyData.frOpen=true;bodyData.hazardOn=true;bodyData.valid3F5=true;
+ assert(tick(100));
+ uint8_t leftKey[8]={1,0,0,0x80,0,0,0,0};
+ lightingObserve(P4_BODY,0x3c2,8,leftKey,3,now);
+ assert(!tick(20)); // 立即停发双闪并开始 0x3E9=0 释放窗口
+ assert((sent.back().data[0]&LIGHTING_3E9_HAZARD_CLEAR_MASK)==0u);
+ const size_t relStart=sent.size();
+ assert(!tick(40)); // 释放窗口内继续发 0x3E9=0
+ assert(sent.size()>relStart&&(sent.back().data[0]&LIGHTING_3E9_HAZARD_CLEAR_MASK)==0u);
+ bodyData.hazardOn=false; // 车端确认双闪已灭，但转向灯未亮（被双闪吞掉了）
+ assert(!tick(150)); // 满 180ms 后自动补发左转向灯，且模式 2 不会误恢复双闪
+ assert(replayedTurnCount==1u&&replayedTurnDir==1u);
+
+ // 原车手动双闪（0x3F5 hazardSource==1）中按下右转按键：
+ // 1) 跟帧单发唯一 1 帧 0x3C2 MUX0 Byte0 Bit3 (0x08) 关手动双闪（绝不反复开关）
+ // 2) 若 260ms 后仍未灭则自动重试 1 次；熄灭后自动补发右转向灯 (dir=2)
+ // 3) 模式 2 下转向灯熄灭 1200ms 后再跟帧单发 1 帧 0x3C2 0x08 恢复手动双闪
+ reset();replayedTurnDir=0;replayedTurnCount=0;
+ lightingDoorHazard=false;lightingReverseHazard=false;lightingTurnHazardMode=2;activeTurnSignalVariant=2;
+ bodyData.hazardOn=true;bodyData.hazardSource=1;bodyData.valid3F5=true;
+ uint8_t mux0[8]={0x00,0,0,0,0,0,0,0};
+ lightingObserve(P4_BODY,0x3c2,8,mux0,3,now);
+ uint8_t rightKey[8]={1,0,0,0,0,0x20,0,0};
+ lightingObserve(P4_BODY,0x3c2,8,rightKey,3,now);
+ const size_t beforeToggle=sent.size();
+ assert(!tick(10)); // 紧跟原车 0x3C2 发出唯一 1 帧 0x08
+ assert(sent.size()==beforeToggle+1u&&sent.back().can_id==0x3c2&&(sent.back().data[0]&LIGHTING_3C2_HAZARD_BTN_MASK)==LIGHTING_3C2_HAZARD_BTN_MASK);
+ // 20ms/40ms 后绝不再连发第二帧（防止被原车 0x00 切成两次按键！）
+ assert(!tick(20));assert(sent.size()==beforeToggle+1u);
+ lightingObserve(P4_BODY,0x3c2,8,mux0,3,now);
+ assert(!tick(40));assert(sent.size()==beforeToggle+1u);
+ // 若 260ms 后双闪仍亮着，自动跟帧重试唯一 1 次
+ assert(!tick(210));
+ lightingObserve(P4_BODY,0x3c2,8,mux0,3,now);
+ assert(!tick(10));
+ assert(sent.size()==beforeToggle+2u&&sent.back().can_id==0x3c2&&(sent.back().data[0]&LIGHTING_3C2_HAZARD_BTN_MASK)==LIGHTING_3C2_HAZARD_BTN_MASK);
+ bodyData.hazardOn=false;bodyData.hazardSource=0; // 原车手动双闪已关
+ assert(!tick(40)); // 自动补发右转向灯
+ assert(replayedTurnCount==1u&&replayedTurnDir==2u&&lightingState.turnReplayCount==1u);
+ // 转向灯闪完熄灭，连续空闲 1200ms 后自动跟帧单发 1 帧 0x3C2 0x08 恢复原车手动双闪
+ bodyData.turnRightOn=true;assert(!tick(400));
+ bodyData.turnRightOn=false;
+ for(int i=0;i<4;i++){assert(!tick(400));}
+ // 满 1200ms 空闲后等待下一帧原车 0x3C2 MUX0，然后紧跟单发唯一 1 帧 0x08 恢复手动双闪
+ lightingObserve(P4_BODY,0x3c2,8,mux0,3,now);
+ assert(!tick(10));
+ assert(sent.size()==beforeToggle+3u&&sent.back().can_id==0x3c2&&(sent.back().data[0]&LIGHTING_3C2_HAZARD_BTN_MASK)==LIGHTING_3C2_HAZARD_BTN_MASK);
 }
