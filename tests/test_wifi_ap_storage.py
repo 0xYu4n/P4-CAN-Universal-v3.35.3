@@ -11,6 +11,7 @@ storage = web[web.index('static bool wifiApTextHasControl'):web.index('static bo
 apply = web[web.index('static void httpWifiApply()'):web.index('  const bool changed = (ssid != wifiApActiveSsid)')]
 source = r'''
 #include <cassert>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
